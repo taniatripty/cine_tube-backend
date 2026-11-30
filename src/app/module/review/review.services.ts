@@ -516,14 +516,18 @@ const deleteReview = async (user: IRequest, reviewId: string) => {
     throw new AppError(status.NOT_FOUND, "Review not found.");
   }
 
-  if (review.userId !== user.userId) {
+  const isAdmin = user.role === "ADMIN";
+
+  // Admin can delete any review; regular users can only delete their own
+  if (!isAdmin && review.userId !== user.userId) {
     throw new AppError(
       status.FORBIDDEN,
       "You can only delete your own reviews.",
     );
   }
 
-  if (review.status !== ReviewStatus.PENDING) {
+  // Only enforce PENDING status restriction for non-admin users
+  if (!isAdmin && review.status !== ReviewStatus.PENDING) {
     throw new AppError(
       status.FORBIDDEN,
       "Only PENDING reviews can be deleted.",
