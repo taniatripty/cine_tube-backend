@@ -1,6 +1,7 @@
 import { Request, Response } from "express";
 import catchAsync from "../../shared/catchAsync";
 import sendResponse from "../../shared/sendResponse";
+import { mediaQueryValidation } from "../../interface/query.interface";
 import { mediaService } from "./media.services";
 
 const createMedia = catchAsync(
@@ -25,8 +26,12 @@ const createMedia = catchAsync(
   },
 );
 
-const getAllMedia = catchAsync(async (_req: Request, res: Response) => {
-  const data = await mediaService.getAllMedia();
+const getAllMedia = catchAsync(async (req: Request, res: Response) => {
+  const normalizedQuery = Object.fromEntries(
+    Object.entries(req.query).map(([key, value]) => [key.trim(), value]),
+  );
+  const query = mediaQueryValidation.parse(normalizedQuery);
+  const { data, meta } = await mediaService.getAllMedia(query);
 
   sendResponse({
     res,
@@ -34,6 +39,7 @@ const getAllMedia = catchAsync(async (_req: Request, res: Response) => {
     success: true,
     message: "Media retrieved successfully.",
     data,
+    meta,
   });
 });
 

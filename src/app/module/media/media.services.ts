@@ -5,6 +5,9 @@ import {
   TCreateMediaInput,
   TUpdateMediaStatusInput,
 } from "./media.interface";
+import { mediaIncludeConfig } from "./media.constrat";
+import type { TMediaQuery } from "../../interface/query.interface";
+import { buildMediaQuery } from "../../utils/queryBuilder";
 
 const createMedia = async (payload: TCreateMediaInput) => {
   const { genreIds, credits, availabilities, ...mediaData } = payload;
@@ -95,61 +98,25 @@ const createMedia = async (payload: TCreateMediaInput) => {
   });
 };
 
-const getAllMedia = async () => {
-  const result = prisma.media.findMany({
-    where: {
-      isDeleted: false,
-      status:"PUBLISHED"
+const getAllMedia = async (query: TMediaQuery) => {
+  const queryOptions = buildMediaQuery(query);
+  const [result, total] = await Promise.all([
+    prisma.media.findMany({
+      ...queryOptions,
+      include: mediaIncludeConfig,
+    }),
+    prisma.media.count({ where: queryOptions.where }),
+  ]);
+
+  return {
+    data: result,
+    meta: {
+      page: query.page,
+      limit: query.limit,
+      total,
+      totalPages: Math.ceil(total / query.limit),
     },
-    include: {
-      genres: true,
-      seasons: { include: { episodes: true } },
-      credits: { include: { person: true } },
-      mediaAvailabilities: { include: { Platform: true } },
-      reviews:{
-        where:{
-          status:"APPROVED"
-        },
-        include:{
-          tags: true,
-          reviewLikes:true,
-          reports:true,
-          comments:{
-            include:{
-              commentLikes:true,
-              replies:{
-                include:{
-                  commentLikes:true,
-                  _count:{
-                    select:{
-                      commentLikes:true,
-                    }
-                  }
-                }
-              },
-              reports:true,
-              _count:{
-                select:{
-                  commentLikes:true,
-                  replies:true
-                }
-              }
-            }
-          },
-          _count:{
-            select:{
-              reviewLikes:true,
-              comments:true
-            }
-          }
-        }
-      }
-    },
-    orderBy: {
-      createdAt: "desc",
-    },
-  });
-  return result;
+  };
 };
 
 const getMediaById = async (id: string) => {
