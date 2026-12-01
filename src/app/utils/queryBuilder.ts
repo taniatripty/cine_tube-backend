@@ -162,7 +162,7 @@ export const buildMediaQuery = (query: TMediaQuery): TMediaFindOptions => {
   let orderBy: Prisma.MediaOrderByWithRelationInput[];
   switch (query.sort) {
     case "highest-rated":
-      orderBy = [{ averageRating: "desc" }, { ratingCount: "desc" }];
+      orderBy = [{ averageRating: "desc" }, { createdAt: "desc" }];
       break;
     case "most-reviewed":
       orderBy = [{ reviewCount: "desc" }, { averageRating: "desc" }];
@@ -171,7 +171,7 @@ export const buildMediaQuery = (query: TMediaQuery): TMediaFindOptions => {
       orderBy = [{ releaseDate: "desc" }, { createdAt: "desc" }];
       break;
     default:
-      orderBy = [{ createdAt: "desc" }];
+      orderBy = [{ averageRating: "desc" }, { createdAt: "desc" }];
   }
 
   return {
