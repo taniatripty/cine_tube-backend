@@ -16,6 +16,7 @@ import { tagRoutes } from "../module/tag/tag.routes";
 import { commentRoutes } from "../module/commnet/comment.routes";
 import { contentReportRoutes } from "../module/contentReport/contentReport.routes";
 import { userRoutes } from "../module/user/user.routes";
+import { statsRoutes } from "../module/stats/stats.routes";
 
 
 
@@ -38,5 +39,6 @@ router.use("/tags", tagRoutes);
 router.use("/comments", commentRoutes);
 router.use("/content-reports", contentReportRoutes);
 router.use("/users", userRoutes);
+router.use("/stats", statsRoutes);
 
 export const indexRoutes=router;
