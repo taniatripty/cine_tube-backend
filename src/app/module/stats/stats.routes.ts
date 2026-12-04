@@ -6,5 +6,10 @@ import { statsController } from "./stats.controller";
 const router = Router();
 
 router.get("/", checkAuth(UserRole.ADMIN), statsController.getAdminStats);
+router.get(
+  "/me",
+  checkAuth(UserRole.ADMIN, UserRole.USER),
+  statsController.getMyStats,
+);
 
 export const statsRoutes = router;

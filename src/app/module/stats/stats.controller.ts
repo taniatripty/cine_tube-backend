@@ -15,4 +15,18 @@ const getAdminStats = catchAsync(async (_req: Request, res: Response) => {
   });
 });
 
-export const statsController = { getAdminStats };
+
+
+const getMyStats = catchAsync(async (req: Request, res: Response) => {
+  const data = await statsService.getMyStats(req.user);
+
+  sendResponse({
+    res,
+    statusCode: 200,
+    success: true,
+    message: "Your statistics retrieved successfully.",
+    data,
+  });
+});
+
+export const statsController = { getAdminStats, getMyStats };

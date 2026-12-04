@@ -1,13 +1,141 @@
 import {
+  AccessType,
   MediaStatus,
   PaymentStatus,
   ReviewStatus,
+  SubscriptionStatus,
   UserRole,
   UserStatus,
 } from "../../../generated/prisma/enums";
+import { IRequest } from "../../interface/requestUser.interface";
 import { prisma } from "../../lib/prisma";
 
 const RECENT_ITEMS_LIMIT = 10;
+
+const getMyStats = async (user: IRequest) => {
+  const now = new Date();
+  const [
+    account,
+    reviewStatusGroups,
+    commentCount,
+    watchlistCount,
+    paymentStatusGroups,
+    paidAmountByCurrency,
+    mediaAccessGroups,
+    subscriptionStatusGroups,
+  ] = await Promise.all([
+    prisma.user.findUniqueOrThrow({
+      where: { id: user.userId },
+      select: { createdAt: true, status: true },
+    }),
+    prisma.review.groupBy({
+      by: ["status"],
+      where: { userId: user.userId },
+      _count: { _all: true },
+    }),
+    prisma.comment.count({ where: { userId: user.userId } }),
+    prisma.watchList.count({ where: { userId: user.userId } }),
+    prisma.payment.groupBy({
+      by: ["status"],
+      where: { userId: user.userId },
+      _count: { _all: true },
+    }),
+    prisma.payment.groupBy({
+      by: ["currency"],
+      where: { userId: user.userId, status: PaymentStatus.PAID },
+      _sum: { amount: true },
+      orderBy: { currency: "asc" },
+    }),
+    prisma.mediaAccess.groupBy({
+      by: ["type"],
+      where: {
+        userId: user.userId,
+        revokedAt: null,
+        OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+      },
+      _count: { _all: true },
+    }),
+    prisma.subscription.groupBy({
+      by: ["status"],
+      where: { userId: user.userId },
+      _count: { _all: true },
+    }),
+  ]);
+
+  const countReviewStatus = (status: ReviewStatus) =>
+    reviewStatusGroups.find((group) => group.status === status)?._count._all ??
+    0;
+  const countPaymentStatus = (status: PaymentStatus) =>
+    paymentStatusGroups.find((group) => group.status === status)?._count._all ??
+    0;
+
+  return {
+    account,
+    contributions: {
+      reviews: {
+        total: reviewStatusGroups.reduce(
+          (total, group) => total + group._count._all,
+          0,
+        ),
+        pending: countReviewStatus(ReviewStatus.PENDING),
+        approved: countReviewStatus(ReviewStatus.APPROVED),
+        rejected: countReviewStatus(ReviewStatus.REJECTED),
+        unpublished: countReviewStatus(ReviewStatus.UNPUBLISHED),
+      },
+      comments: commentCount,
+    },
+    engagement: {
+      watchlistItems: watchlistCount,
+    },
+    payments: {
+      total: paymentStatusGroups.reduce(
+        (total, group) => total + group._count._all,
+        0,
+      ),
+      paid: countPaymentStatus(PaymentStatus.PAID),
+      unpaid: countPaymentStatus(PaymentStatus.UNPAID),
+      refunded: countPaymentStatus(PaymentStatus.REFUNDED),
+      paidAmountByCurrency: paidAmountByCurrency.map(
+        ({ currency, _sum }) => ({
+          currency,
+          amount: _sum.amount?.toString() ?? "0",
+        }),
+      ),
+    },
+    mediaAccess: {
+      total: mediaAccessGroups.reduce(
+        (total, group) => total + group._count._all,
+        0,
+      ),
+      byType: Object.values(AccessType).reduce(
+        (counts, type) => {
+          counts[type] =
+            mediaAccessGroups.find((group) => group.type === type)?._count
+              ._all ?? 0;
+          return counts;
+        },
+        {} as Record<AccessType, number>,
+      ),
+    },
+    subscriptions: {
+      total: subscriptionStatusGroups.reduce(
+        (total, group) => total + group._count._all,
+        0,
+      ),
+      byStatus: Object.values(SubscriptionStatus).reduce(
+        (counts, status) => {
+          counts[status] =
+            subscriptionStatusGroups.find((group) => group.status === status)
+              ?._count._all ?? 0;
+          return counts;
+        },
+        {} as Record<SubscriptionStatus, number>,
+      ),
+    },
+  };
+};
+
+
 
 const getAdminStats = async () => {
   const [
@@ -236,4 +364,4 @@ const getAdminStats = async () => {
   };
 };
 
-export const statsService = { getAdminStats };
+export const statsService = { getAdminStats,  getMyStats };
