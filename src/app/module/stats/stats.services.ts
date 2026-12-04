@@ -1,5 +1,6 @@
 import {
   MediaStatus,
+  PaymentStatus,
   ReviewStatus,
   UserRole,
   UserStatus,
@@ -19,6 +20,9 @@ const getAdminStats = async () => {
     recentUsers,
     recentReviews,
     recentComments,
+    paymentStatusGroups,
+    paidRevenueByCurrency,
+    recentPayments,
   ] = await Promise.all([
     prisma.user.count({
       where: {
@@ -133,7 +137,57 @@ const getAdminStats = async () => {
       orderBy: { createdAt: "desc" },
       take: RECENT_ITEMS_LIMIT,
     }),
+    prisma.payment.groupBy({
+      by: ["status"],
+      _count: { _all: true },
+    }),
+    prisma.payment.groupBy({
+      by: ["currency"],
+      where: { status: PaymentStatus.PAID },
+      _sum: { amount: true },
+      orderBy: { currency: "asc" },
+    }),
+    prisma.payment.findMany({
+      select: {
+        id: true,
+        amount: true,
+        currency: true,
+        purpose: true,
+        status: true,
+        createdAt: true,
+        paidAt: true,
+        user: {
+          select: { id: true, name: true },
+        },
+      },
+      orderBy: { createdAt: "desc" },
+      take: RECENT_ITEMS_LIMIT,
+    }),
   ]);
+
+  const paymentCounts = {
+    paid:
+      paymentStatusGroups.find(({ status }) => status === PaymentStatus.PAID)
+        ?._count._all ?? 0,
+    unpaid:
+      paymentStatusGroups.find(({ status }) => status === PaymentStatus.UNPAID)
+        ?._count._all ?? 0,
+    refunded:
+      paymentStatusGroups.find(
+        ({ status }) => status === PaymentStatus.REFUNDED,
+      )?._count._all ?? 0,
+  };
+  const paymentStatistics = {
+    total: paymentStatusGroups.reduce(
+      (total, group) => total + group._count._all,
+      0,
+    ),
+    ...paymentCounts,
+    revenueByCurrency: paidRevenueByCurrency.map(({ currency, _sum }) => ({
+      currency,
+      amount: _sum.amount?.toString() ?? "0",
+    })),
+  };
 
   const recentActivity = [
     ...recentUsers.map((user) => ({
@@ -173,9 +227,11 @@ const getAdminStats = async () => {
       activeUsers,
       pendingReviews: pendingReviewCount,
       publishedContent: publishedContentCount,
+      payments: paymentStatistics,
     },
     pendingReviews,
     publishedContent,
+    recentPayments,
     recentActivity,
   };
 };
