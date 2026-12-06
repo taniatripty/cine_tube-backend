@@ -20,7 +20,7 @@ const tagStringOrArray = z
 
 export const createReviewValidation = z.object({
   mediaId: z.string().trim().min(1),
-  rating: z.number().int().min(1).max(5),
+  rating: z.number().int().min(1).max(10),
   content: z.string().trim().min(1),
   isSpoiler: z.boolean().optional(),
   tagId: z.string().trim().min(1).optional(),
@@ -39,7 +39,7 @@ export const setReviewReactionValidation = z.object({
 });
 
 export const updateReviewValidation = z.object({
-  rating: z.number().int().min(1).max(5).optional(),
+  rating: z.number().int().min(1).max(10).optional(),
   content: z.string().trim().min(1).optional(),
   isSpoiler: z.boolean().optional(),
   tagId: z.string().trim().min(1).optional(),
