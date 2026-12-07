@@ -28,7 +28,7 @@ model Media {
   watchLists          WatchList[]
   reviews             Review[]
   mediaAccess         MediaAccess[]
-  status              MediaStatus         @default(DRAFT)
+  status              MediaStatus         @default(PUBLISHED)
   createdAt           DateTime            @default(now())
   updatedAt           DateTime            @updatedAt
   isDeleted           Boolean             @default(false)
