@@ -15,7 +15,6 @@ const getAdminStats = catchAsync(async (_req: Request, res: Response) => {
   });
 });
 
-
 const getMyStats = catchAsync(async (req: Request, res: Response) => {
   const data = await statsService.getMyStats(req.user);
 

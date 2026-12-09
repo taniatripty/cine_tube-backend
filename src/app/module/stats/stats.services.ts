@@ -135,8 +135,6 @@ const getMyStats = async (user: IRequest) => {
   };
 };
 
-
-
 const getAdminStats = async () => {
   const [
     totalUsers,
