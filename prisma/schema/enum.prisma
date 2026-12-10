@@ -67,6 +67,14 @@ enum PaymentStatus {
   REFUNDED
 }
 
+enum RefundRequestStatus {
+  PENDING
+  PROCESSING
+  REFUNDED
+  REJECTED
+  FAILED
+}
+
 enum AccessType {
   PURCHASE
   RENT_MONTH

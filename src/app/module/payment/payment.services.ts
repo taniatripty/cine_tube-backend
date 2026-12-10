@@ -4,8 +4,10 @@ import {
   MediaStatus,
   PaymentStatus,
   PaymentPurpose,
+  RefundRequestStatus,
   RentDuration,
   SubscriptionStatus,
+  UserRole,
 } from "../../../generated/prisma/enums";
 import { stripe } from "../../config/stripe.config";
 import { prisma } from "../../lib/prisma";
@@ -358,13 +360,30 @@ const handlerStripeWebhookEvent = async (event: Stripe.Event) => {
         );
       }
 
-      return updatePaymentFromEvent({
+      const result = await updatePaymentFromEvent({
         event,
         paymentId,
         stripeObjectId: charge.id,
         paymentIntentId,
         status: PaymentStatus.REFUNDED,
       });
+      await prisma.refundRequest.updateMany({
+        where: {
+          paymentId,
+          status: {
+            in: [
+              RefundRequestStatus.PENDING,
+              RefundRequestStatus.PROCESSING,
+              RefundRequestStatus.FAILED,
+            ],
+          },
+        },
+        data: {
+          status: RefundRequestStatus.REFUNDED,
+          reviewedAt: new Date(event.created * 1000),
+        },
+      });
+      return result;
     }
 
     default:
@@ -514,40 +533,170 @@ export const PaymentService = {
       orderBy: { createdAt: "desc" },
     });
   },
-  refundPayment: async (paymentId: string) => {
-    const payment = await prisma.payment.findUnique({
-      where: { id: paymentId },
-      select: {
-        id: true,
-        status: true,
-        stripePaymentIntentId: true,
+  createRefundRequest: async (
+    user: IRequest,
+    payload: { paymentId: string; reason: string },
+  ) => {
+    return prisma.$transaction(
+      async (tx) => {
+        const payment = await tx.payment.findFirst({
+          where: { id: payload.paymentId, userId: user.userId },
+          select: {
+            id: true,
+            status: true,
+            stripePaymentIntentId: true,
+          },
+        });
+
+        if (!payment) {
+          throw new AppError(status.NOT_FOUND, "Payment not found.");
+        }
+
+        if (payment.status !== PaymentStatus.PAID) {
+          throw new AppError(
+            status.CONFLICT,
+            "Only paid payments can be refunded.",
+          );
+        }
+
+        if (!payment.stripePaymentIntentId) {
+          throw new AppError(
+            status.CONFLICT,
+            "Payment is not linked to a Stripe PaymentIntent.",
+          );
+        }
+
+        const activeRequest = await tx.refundRequest.findFirst({
+          where: {
+            paymentId: payment.id,
+            status: {
+              in: [
+                RefundRequestStatus.PENDING,
+                RefundRequestStatus.PROCESSING,
+              ],
+            },
+          },
+          select: { id: true },
+        });
+
+        if (activeRequest) {
+          throw new AppError(
+            status.CONFLICT,
+            "A refund request is already active for this payment.",
+          );
+        }
+
+        return tx.refundRequest.create({
+          data: {
+            paymentId: payment.id,
+            userId: user.userId,
+            reason: payload.reason,
+          },
+        });
+      },
+      { isolationLevel: "Serializable" },
+    );
+  },
+  getRefundRequests: async (user: IRequest) => {
+    return prisma.refundRequest.findMany({
+      where: user.role === UserRole.ADMIN ? {} : { userId: user.userId },
+      include: {
+        payment: {
+          select: {
+            id: true,
+            status: true,
+            amount: true,
+            currency: true,
+            purpose: true,
+          },
+        },
+        user: { select: { id: true, name: true, email: true } },
+        reviewedBy: { select: { id: true, name: true, email: true } },
+      },
+      orderBy: { createdAt: "desc" },
+    });
+  },
+  approveRefundRequest: async (requestId: string, adminId: string) => {
+    const request = await prisma.refundRequest.findUnique({
+      where: { id: requestId },
+      include: {
+        payment: {
+          select: {
+            id: true,
+            status: true,
+            stripePaymentIntentId: true,
+          },
+        },
       },
     });
 
-    if (!payment) {
-      throw new AppError(status.NOT_FOUND, "Payment not found.");
+    if (!request) {
+      throw new AppError(status.NOT_FOUND, "Refund request not found.");
     }
 
-    if (payment.status !== PaymentStatus.PAID) {
+    if (request.status !== RefundRequestStatus.PENDING) {
       throw new AppError(
         status.CONFLICT,
-        "Only paid payments can be refunded.",
+        "Only pending refund requests can be approved.",
       );
     }
 
-    if (!payment.stripePaymentIntentId) {
+    if (request.payment.status !== PaymentStatus.PAID) {
+      throw new AppError(
+        status.CONFLICT,
+        "The payment is no longer eligible for a refund.",
+      );
+    }
+
+    if (!request.payment.stripePaymentIntentId) {
       throw new AppError(
         status.CONFLICT,
         "Payment is not linked to a Stripe PaymentIntent.",
       );
     }
 
-    const refund = await stripe.refunds.create(
-      { payment_intent: payment.stripePaymentIntentId },
-      { idempotencyKey: `payment-refund-${payment.id}` },
-    );
+    const claimedRequest = await prisma.refundRequest.updateMany({
+      where: { id: request.id, status: RefundRequestStatus.PENDING },
+      data: {
+        status: RefundRequestStatus.PROCESSING,
+        reviewedById: adminId,
+        reviewedAt: new Date(),
+      },
+    });
+
+    if (claimedRequest.count === 0) {
+      throw new AppError(
+        status.CONFLICT,
+        "Refund request has already been reviewed.",
+      );
+    }
+
+    let refund: Stripe.Refund;
+    try {
+      refund = await stripe.refunds.create(
+        { payment_intent: request.payment.stripePaymentIntentId },
+        { idempotencyKey: `refund-request-${request.id}` },
+      );
+    } catch (error) {
+      await prisma.refundRequest.updateMany({
+        where: {
+          id: request.id,
+          status: RefundRequestStatus.PROCESSING,
+        },
+        data: { status: RefundRequestStatus.FAILED },
+      });
+      throw error;
+    }
 
     if (refund.status === "failed" || refund.status === "canceled") {
+      await prisma.refundRequest.update({
+        where: { id: request.id },
+        data: {
+          status: RefundRequestStatus.FAILED,
+          stripeRefundId: refund.id,
+          adminNote: refund.failure_reason ?? `Stripe refund ${refund.status}.`,
+        },
+      });
       throw new AppError(
         status.BAD_GATEWAY,
         `Stripe refund ${refund.status}${refund.failure_reason ? `: ${refund.failure_reason}` : "."}`,
@@ -557,25 +706,90 @@ export const PaymentService = {
     if (refund.status === "succeeded") {
       await prisma.$transaction(async (tx) => {
         const result = await tx.payment.updateMany({
-          where: { id: payment.id, status: PaymentStatus.PAID },
+          where: {
+            id: request.payment.id,
+            status: PaymentStatus.PAID,
+          },
           data: { status: PaymentStatus.REFUNDED },
         });
 
         if (result.count > 0) {
           await tx.mediaAccess.updateMany({
-            where: { paymentId: payment.id, revokedAt: null },
+            where: { paymentId: request.payment.id, revokedAt: null },
             data: { revokedAt: new Date() },
           });
         }
+
+        await tx.refundRequest.updateMany({
+          where: {
+            id: request.id,
+            status: RefundRequestStatus.PROCESSING,
+          },
+          data: {
+            status: RefundRequestStatus.REFUNDED,
+            stripeRefundId: refund.id,
+          },
+        });
+      });
+    } else {
+      await prisma.refundRequest.updateMany({
+        where: {
+          id: request.id,
+          status: RefundRequestStatus.PROCESSING,
+        },
+        data: { stripeRefundId: refund.id },
       });
     }
 
     return {
-      paymentId: payment.id,
+      requestId: request.id,
+      paymentId: request.payment.id,
       refundId: refund.id,
       status: refund.status,
       amount: refund.amount,
       currency: refund.currency,
     };
+  },
+  rejectRefundRequest: async (
+    requestId: string,
+    adminId: string,
+    adminNote: string,
+  ) => {
+    const request = await prisma.refundRequest.findUnique({
+      where: { id: requestId },
+      select: { id: true, status: true },
+    });
+
+    if (!request) {
+      throw new AppError(status.NOT_FOUND, "Refund request not found.");
+    }
+
+    if (request.status !== RefundRequestStatus.PENDING) {
+      throw new AppError(
+        status.CONFLICT,
+        "Only pending refund requests can be rejected.",
+      );
+    }
+
+    const result = await prisma.refundRequest.updateMany({
+      where: { id: request.id, status: RefundRequestStatus.PENDING },
+      data: {
+        status: RefundRequestStatus.REJECTED,
+        adminNote,
+        reviewedById: adminId,
+        reviewedAt: new Date(),
+      },
+    });
+
+    if (result.count === 0) {
+      throw new AppError(
+        status.CONFLICT,
+        "Refund request has already been reviewed.",
+      );
+    }
+
+    return prisma.refundRequest.findUniqueOrThrow({
+      where: { id: request.id },
+    });
   },
 };

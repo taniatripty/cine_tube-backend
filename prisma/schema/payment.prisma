@@ -19,6 +19,7 @@ model Payment {
   paymentGatewayData Json?
   paidAt             DateTime?
   mediaAccesses      MediaAccess[]
+  refundRequests     RefundRequest[]
 
   subscription Subscription? @relation(fields: [subscriptionId], references: [id], onDelete: SetNull)
 
@@ -30,4 +31,27 @@ model Payment {
   @@index([userId, createdAt])
   @@index([status])
   @@map("payments")
+}
+
+model RefundRequest {
+  id                 String              @id @default(cuid())
+  paymentId          String
+  userId             String
+  reason             String
+  status             RefundRequestStatus @default(PENDING)
+  adminNote          String?
+  stripeRefundId     String?             @unique
+  reviewedById       String?
+  reviewedAt         DateTime?
+  createdAt          DateTime            @default(now())
+  updatedAt          DateTime            @updatedAt
+
+  payment    Payment @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  user       User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  reviewedBy User?   @relation("RefundRequestReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt])
+  @@index([paymentId, status])
+  @@index([status, createdAt])
+  @@map("refund_requests")
 }

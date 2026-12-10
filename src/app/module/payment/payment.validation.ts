@@ -10,7 +10,12 @@ export const createMediaCheckoutValidation = z.object({
   ]),
 });
 
-export const refundPaymentValidation = z.object({
+export const createRefundRequestValidation = z.object({
   paymentId: z.string().trim().min(1),
+  reason: z.string().trim().min(5).max(1000),
+});
+
+export const rejectRefundRequestValidation = z.object({
+  adminNote: z.string().trim().min(1).max(1000),
 });
 

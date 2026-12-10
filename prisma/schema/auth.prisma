@@ -24,6 +24,8 @@ model User {
   moderatedReviews   Review[]        @relation("ReviewModerator")
   payment            Payment[]
   mediaAccess        MediaAccess[]
+  refundRequests     RefundRequest[]
+  reviewedRefundRequests RefundRequest[] @relation("RefundRequestReviewer")
 
   @@unique([email])
   @@map("user")

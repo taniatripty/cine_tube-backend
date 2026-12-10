@@ -8,7 +8,17 @@ import catchAsync from "../../shared/catchAsync";
 import { PaymentService } from "./payment.services";
 import sendResponse from "../../shared/sendResponse";
 import { IRequest } from "../../interface/requestUser.interface";
+import AppError from "../../errorHandler/AppError";
 
+const getRefundRequestId = (req: Request): string => {
+  const { requestId } = req.params;
+
+  if (typeof requestId !== "string" || !requestId.trim()) {
+    throw new AppError(status.BAD_REQUEST, "Invalid refund request ID.");
+  }
+
+  return requestId;
+};
 
 const createMediaCheckout = catchAsync(
   async (req: Request, res: Response) => {
@@ -39,20 +49,70 @@ const getMyPayments = catchAsync(async (req: Request, res: Response) => {
   });
 });
 
-const refundPayment = catchAsync(async (req: Request, res: Response) => {
-  const data = await PaymentService.refundPayment(req.body.paymentId);
+const createRefundRequest = catchAsync(async (req: Request, res: Response) => {
+  const data = await PaymentService.createRefundRequest(
+    req.user as IRequest,
+    req.body,
+  );
+
+  sendResponse({
+    res,
+    statusCode: status.CREATED,
+    success: true,
+    message: "Refund request submitted successfully.",
+    data,
+  });
+});
+
+const getRefundRequests = catchAsync(async (req: Request, res: Response) => {
+  const data = await PaymentService.getRefundRequests(req.user as IRequest);
 
   sendResponse({
     res,
     statusCode: status.OK,
     success: true,
-    message:
-      data.status === "succeeded"
-        ? "Payment refunded successfully."
-        : "Refund request submitted to Stripe.",
+    message: "Refund requests retrieved successfully.",
     data,
   });
 });
+
+const approveRefundRequest = catchAsync(
+  async (req: Request, res: Response) => {
+    const data = await PaymentService.approveRefundRequest(
+      getRefundRequestId(req),
+      (req.user as IRequest).userId,
+    );
+
+    sendResponse({
+      res,
+      statusCode: status.OK,
+      success: true,
+      message:
+        data.status === "succeeded"
+          ? "Refund approved and processed successfully."
+          : "Refund approved and is processing.",
+      data,
+    });
+  },
+);
+
+const rejectRefundRequest = catchAsync(
+  async (req: Request, res: Response) => {
+    const data = await PaymentService.rejectRefundRequest(
+      getRefundRequestId(req),
+      (req.user as IRequest).userId,
+      req.body.adminNote,
+    );
+
+    sendResponse({
+      res,
+      statusCode: status.OK,
+      success: true,
+      message: "Refund request rejected.",
+      data,
+    });
+  },
+);
 
 
 const handleStripeWebhookEvent = catchAsync(async (req : Request, res : Response) => {
@@ -98,5 +158,8 @@ export const PaymentController = {
     handleStripeWebhookEvent,
     createMediaCheckout,
     getMyPayments,
-    refundPayment,
+    createRefundRequest,
+    getRefundRequests,
+    approveRefundRequest,
+    rejectRefundRequest,
 }
