@@ -10,3 +10,7 @@ export const createMediaCheckoutValidation = z.object({
   ]),
 });
 
+export const refundPaymentValidation = z.object({
+  paymentId: z.string().trim().min(1),
+});
+

@@ -39,6 +39,21 @@ const getMyPayments = catchAsync(async (req: Request, res: Response) => {
   });
 });
 
+const refundPayment = catchAsync(async (req: Request, res: Response) => {
+  const data = await PaymentService.refundPayment(req.body.paymentId);
+
+  sendResponse({
+    res,
+    statusCode: status.OK,
+    success: true,
+    message:
+      data.status === "succeeded"
+        ? "Payment refunded successfully."
+        : "Refund request submitted to Stripe.",
+    data,
+  });
+});
+
 
 const handleStripeWebhookEvent = catchAsync(async (req : Request, res : Response) => {
     const signature = req.headers['stripe-signature'] as string
@@ -83,4 +98,5 @@ export const PaymentController = {
     handleStripeWebhookEvent,
     createMediaCheckout,
     getMyPayments,
+    refundPayment,
 }
