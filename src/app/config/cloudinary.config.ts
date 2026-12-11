@@ -35,21 +35,30 @@ export const uploadFileToCloudinary = async (
     fileNameWithoutExtension;
 
   const folder = extension === "pdf" ? "pdfs" : "images";
+  const resourceType = extension === "pdf" ? "raw" : "auto";
 
   return new Promise((resolve, reject) => {
     cloudinary.uploader
       .upload_stream(
         {
-          resource_type: "auto",
-          public_id: `cine-tube/${folder}/${uniqueName}`,
+          resource_type: resourceType,
+          public_id: `${uniqueName}${extension === "pdf" ? ".pdf" : ""}`,
           folder: `cine-tube/${folder}`,
         },
         (error, result) => {
           if (error) {
-            return reject(new Error("failde to upload"));
+            return reject(
+              new Error("Failed to upload file to Cloudinary", {
+                cause: error,
+              }),
+            );
           }
 
-          resolve(result as UploadApiResponse);
+          if (!result) {
+            return reject(new Error("Cloudinary upload returned no result"));
+          }
+
+          resolve(result);
         },
       )
       .end(buffer);

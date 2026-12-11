@@ -16,6 +16,9 @@ import status from "http-status";
 import AppError from "../../errorHandler/AppError";
 import { IRequest } from "../../interface/requestUser.interface";
 import { randomUUID } from "node:crypto";
+import { sendEmail } from "../../utils/email";
+import { uploadFileToCloudinary } from "../../config/cloudinary.config";
+import { generatePaymentReceiptPdf } from "./payment.utils";
 
 type PaymentEventUpdate = {
   event: Stripe.Event;
@@ -35,6 +38,97 @@ const findPaymentIdByIntent = async (paymentIntentId: string) => {
   });
 
   return payment?.id;
+};
+
+const sendPaymentConfirmation = async (paymentId: string) => {
+  const payment = await prisma.payment.findUnique({
+    where: { id: paymentId },
+    select: {
+      id: true,
+      transactionId: true,
+      purpose: true,
+      amount: true,
+      currency: true,
+      paidAt: true,
+      invoiceUrl: true,
+      user: {
+        select: {
+          name: true,
+          email: true,
+        },
+      },
+      mediaAccesses: {
+        select: {
+          media: {
+            select: { title: true },
+          },
+        },
+      },
+    },
+  });
+
+  if (!payment) {
+    throw new Error(`Payment ${paymentId} was not found when sending its receipt`);
+  }
+  if (!payment.paidAt) {
+    throw new Error(`Paid payment ${paymentId} is missing its paid timestamp`);
+  }
+
+  const itemName =
+    payment.mediaAccesses[0]?.media.title ??
+    (payment.purpose === PaymentPurpose.SUBSCRIPTION
+      ? "CineTube subscription"
+      : "CineTube media access");
+  const amount = Number(payment.amount).toFixed(2);
+  const receipt = await generatePaymentReceiptPdf({
+    customerName: payment.user.name,
+    customerEmail: payment.user.email,
+    paymentId: payment.id,
+    transactionId: payment.transactionId,
+    itemName,
+    purpose: payment.purpose.replaceAll("_", " "),
+    amount,
+    currency: payment.currency,
+    paidAt: payment.paidAt,
+  });
+  const filename = `payment-receipt-${payment.transactionId}.pdf`;
+  let invoiceUrl = payment.invoiceUrl;
+
+  if (!invoiceUrl) {
+    const uploadedReceipt = await uploadFileToCloudinary(receipt, filename);
+    invoiceUrl = uploadedReceipt.secure_url;
+    await prisma.payment.update({
+      where: { id: payment.id },
+      data: { invoiceUrl },
+    });
+  }
+
+  await sendEmail({
+    to: payment.user.email,
+    subject: "Payment confirmed - CineTube",
+    templateName: "payment-confirmation",
+    templateData: {
+      name: payment.user.name,
+      itemName,
+      amount,
+      currency: payment.currency.toUpperCase(),
+      transactionId: payment.transactionId,
+      filename,
+      invoiceUrl,
+      paidAt: payment.paidAt.toLocaleString("en-US", {
+        dateStyle: "medium",
+        timeStyle: "short",
+        timeZone: "UTC",
+      }),
+    },
+    attachments: [
+      {
+        filename,
+        content: receipt,
+        contentType: "application/pdf",
+      },
+    ],
+  });
 };
 
 const updatePaymentFromEvent = async ({
@@ -69,14 +163,12 @@ const updatePaymentFromEvent = async ({
   const where =
     status === PaymentStatus.REFUNDED
       ? { id: payment.id }
-      : status === PaymentStatus.PAID
-        ? { id: payment.id, status: { not: PaymentStatus.REFUNDED } }
-        : {
-            id: payment.id,
-            status: {
-              notIn: [PaymentStatus.PAID, PaymentStatus.REFUNDED],
-            },
-          };
+      : {
+          id: payment.id,
+          status: {
+            notIn: [PaymentStatus.PAID, PaymentStatus.REFUNDED],
+          },
+        };
 
   const result = await prisma.payment.updateMany({
     where,
@@ -98,37 +190,39 @@ const updatePaymentFromEvent = async ({
   }
 
   if (status === PaymentStatus.PAID && payment.purpose !== PaymentPurpose.SUBSCRIPTION) {
-    if (!mediaId || !accessType) {
-      return { message: `Payment ${paymentId} updated to PAID` };
-    }
-
-    const existingAccess = await prisma.mediaAccess.findFirst({
-      where: { paymentId: payment.id, mediaId },
-      select: { id: true },
-    });
-
-    if (!existingAccess) {
-      let expiresAt: Date | null = null;
-      const startDate = paidAt ?? new Date();
-
-      if (accessType === AccessType.RENT_MONTH) {
-        expiresAt = new Date(startDate);
-        expiresAt.setUTCMonth(expiresAt.getUTCMonth() + 1);
-      } else if (accessType === AccessType.RENT_YEAR) {
-        expiresAt = new Date(startDate);
-        expiresAt.setUTCFullYear(expiresAt.getUTCFullYear() + 1);
-      }
-
-      await prisma.mediaAccess.create({
-        data: {
-          userId: payment.userId,
-          mediaId,
-          paymentId: payment.id,
-          type: accessType,
-          expiresAt,
-        },
+    if (mediaId && accessType) {
+      const existingAccess = await prisma.mediaAccess.findFirst({
+        where: { paymentId: payment.id, mediaId },
+        select: { id: true },
       });
+
+      if (!existingAccess) {
+        let expiresAt: Date | null = null;
+        const startDate = paidAt ?? new Date();
+
+        if (accessType === AccessType.RENT_MONTH) {
+          expiresAt = new Date(startDate);
+          expiresAt.setUTCMonth(expiresAt.getUTCMonth() + 1);
+        } else if (accessType === AccessType.RENT_YEAR) {
+          expiresAt = new Date(startDate);
+          expiresAt.setUTCFullYear(expiresAt.getUTCFullYear() + 1);
+        }
+
+        await prisma.mediaAccess.create({
+          data: {
+            userId: payment.userId,
+            mediaId,
+            paymentId: payment.id,
+            type: accessType,
+            expiresAt,
+          },
+        });
+      }
     }
+  }
+
+  if (status === PaymentStatus.PAID) {
+    await sendPaymentConfirmation(payment.id);
   }
 
   if (status === PaymentStatus.REFUNDED) {
@@ -222,22 +316,32 @@ const syncSubscriptionFromStripe = async (subscriptionId: string) => {
   });
 
   if (paymentId) {
-    await prisma.payment.updateMany({
-      where: { id: paymentId, subscriptionId: null },
+    const isPaid =
+      status === SubscriptionStatus.ACTIVE ||
+      status === SubscriptionStatus.TRIALING;
+    const paymentUpdate = await prisma.payment.updateMany({
+      where: {
+        id: paymentId,
+        subscriptionId: null,
+        status: {
+          notIn: [PaymentStatus.PAID, PaymentStatus.REFUNDED],
+        },
+      },
       data: {
         subscriptionId: result.id,
-        status:
-          status === SubscriptionStatus.ACTIVE ||
-          status === SubscriptionStatus.TRIALING
-            ? PaymentStatus.PAID
-            : PaymentStatus.UNPAID,
-        paidAt:
-          status === SubscriptionStatus.ACTIVE ||
-          status === SubscriptionStatus.TRIALING
-            ? new Date()
-            : null,
+        status: isPaid ? PaymentStatus.PAID : PaymentStatus.UNPAID,
+        paidAt: isPaid ? new Date() : null,
       },
     });
+
+    if (paymentUpdate.count === 0) {
+      await prisma.payment.updateMany({
+        where: { id: paymentId, subscriptionId: null },
+        data: { subscriptionId: result.id },
+      });
+    } else if (isPaid) {
+      await sendPaymentConfirmation(paymentId);
+    }
   }
 
   return result;
