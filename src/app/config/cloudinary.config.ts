@@ -35,7 +35,7 @@ export const uploadFileToCloudinary = async (
     fileNameWithoutExtension;
 
   const folder = extension === "pdf" ? "pdfs" : "images";
-  const resourceType = extension === "pdf" ? "raw" : "auto";
+  const resourceType = extension === "pdf" ? "image" : "auto";
 
   return new Promise((resolve, reject) => {
     cloudinary.uploader
