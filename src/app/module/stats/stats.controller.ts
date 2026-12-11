@@ -15,6 +15,20 @@ const getAdminStats = catchAsync(async (_req: Request, res: Response) => {
   });
 });
 
+const getSalesRentalAnalytics = catchAsync(
+  async (_req: Request, res: Response) => {
+    const data = await statsService.getSalesRentalAnalytics();
+
+    sendResponse({
+      res,
+      statusCode: 200,
+      success: true,
+      message: "Sales and rental analytics retrieved successfully.",
+      data,
+    });
+  },
+);
+
 const getMyStats = catchAsync(async (req: Request, res: Response) => {
   const data = await statsService.getMyStats(req.user);
 
@@ -27,4 +41,8 @@ const getMyStats = catchAsync(async (req: Request, res: Response) => {
   });
 });
 
-export const statsController = { getAdminStats, getMyStats };
+export const statsController = {
+  getAdminStats,
+  getSalesRentalAnalytics,
+  getMyStats,
+};

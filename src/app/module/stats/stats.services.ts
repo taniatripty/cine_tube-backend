@@ -1,6 +1,7 @@
 import {
   AccessType,
   MediaStatus,
+  PaymentPurpose,
   PaymentStatus,
   ReviewStatus,
   SubscriptionStatus,
@@ -362,4 +363,173 @@ const getAdminStats = async () => {
   };
 };
 
-export const statsService = { getAdminStats,  getMyStats };
+const getSalesRentalAnalytics = async () => {
+  const [paidPaymentsByPurpose, paidRentalsByDuration, paidPaymentsWithMedia] =
+    await Promise.all([
+      prisma.payment.groupBy({
+        by: ["purpose", "currency"],
+        where: {
+          status: PaymentStatus.PAID,
+          purpose: {
+            in: [PaymentPurpose.MEDIA_PURCHASE, PaymentPurpose.MEDIA_RENT],
+          },
+        },
+        _count: { _all: true },
+        _sum: { amount: true },
+        orderBy: [{ purpose: "asc" }, { currency: "asc" }],
+      }),
+      prisma.payment.groupBy({
+        by: ["rentDuration", "currency"],
+        where: {
+          status: PaymentStatus.PAID,
+          purpose: PaymentPurpose.MEDIA_RENT,
+          rentDuration: { not: null },
+        },
+        _count: { _all: true },
+        _sum: { amount: true },
+        orderBy: [{ rentDuration: "asc" }, { currency: "asc" }],
+      }),
+      prisma.payment.findMany({
+        where: {
+          status: PaymentStatus.PAID,
+          purpose: {
+            in: [PaymentPurpose.MEDIA_PURCHASE, PaymentPurpose.MEDIA_RENT],
+          },
+        },
+        select: {
+          purpose: true,
+          mediaAccesses: {
+            select: {
+              media: {
+                select: {
+                  id: true,
+                  title: true,
+                  poster: true,
+                  type: true,
+                  releaseYear: true,
+                },
+              },
+            },
+          },
+        },
+      }),
+    ]);
+
+  const summarize = (groups: typeof paidPaymentsByPurpose) => ({
+    transactions: groups.reduce(
+      (total, group) => total + group._count._all,
+      0,
+    ),
+    revenueByCurrency: groups.map(({ currency, _sum, _count }) => ({
+      currency,
+      transactions: _count._all,
+      amount: _sum.amount?.toString() ?? "0",
+    })),
+  });
+
+  const sales = summarize(
+    paidPaymentsByPurpose.filter(
+      ({ purpose }) => purpose === PaymentPurpose.MEDIA_PURCHASE,
+    ),
+  );
+  const rentals = summarize(
+    paidPaymentsByPurpose.filter(
+      ({ purpose }) => purpose === PaymentPurpose.MEDIA_RENT,
+    ),
+  );
+  const mediaStats = new Map<
+    string,
+    {
+      id: string;
+      title: string;
+      poster: string | null;
+      type: string;
+      releaseYear: number | null;
+      salesTransactions: number;
+      rentalTransactions: number;
+    }
+  >();
+  const transactionsWithoutMedia = { sales: 0, rentals: 0 };
+
+  for (const payment of paidPaymentsWithMedia) {
+    const mediaForPayment = new Map(
+      payment.mediaAccesses.map(({ media }) => [media.id, media]),
+    );
+    if (mediaForPayment.size === 0) {
+      if (payment.purpose === PaymentPurpose.MEDIA_PURCHASE) {
+        transactionsWithoutMedia.sales += 1;
+      } else {
+        transactionsWithoutMedia.rentals += 1;
+      }
+      continue;
+    }
+
+    for (const media of mediaForPayment.values()) {
+      const currentStats = mediaStats.get(media.id) ?? {
+        ...media,
+        salesTransactions: 0,
+        rentalTransactions: 0,
+      };
+
+      if (payment.purpose === PaymentPurpose.MEDIA_PURCHASE) {
+        currentStats.salesTransactions += 1;
+      } else {
+        currentStats.rentalTransactions += 1;
+      }
+
+      mediaStats.set(media.id, currentStats);
+    }
+  }
+
+  const allMediaStats = [...mediaStats.values()];
+
+  return {
+    sales: {
+      ...sales,
+      transactionsWithoutMedia: transactionsWithoutMedia.sales,
+      media: allMediaStats
+        .filter(({ salesTransactions }) => salesTransactions > 0)
+        .map(({ id, title, poster, type, releaseYear, salesTransactions }) => ({
+          id,
+          title,
+          poster,
+          type,
+          releaseYear,
+          transactions: salesTransactions,
+        })),
+    },
+    rentals: {
+      ...rentals,
+      transactionsWithoutMedia: transactionsWithoutMedia.rentals,
+      media: allMediaStats
+        .filter(({ rentalTransactions }) => rentalTransactions > 0)
+        .map(({ id, title, poster, type, releaseYear, rentalTransactions }) => ({
+          id,
+          title,
+          poster,
+          type,
+          releaseYear,
+          transactions: rentalTransactions,
+        })),
+      byDuration: paidRentalsByDuration.flatMap(
+        ({ rentDuration, currency, _count, _sum }) =>
+          rentDuration !== null
+            ? [
+                {
+                  duration: rentDuration,
+                  currency,
+                  transactions: _count._all,
+                  amount: _sum.amount?.toString() ?? "0",
+                },
+              ]
+            : [],
+      ),
+    },
+  };
+};
+
+export const statsService = {
+  getAdminStats,
+  getMyStats,
+  getSalesRentalAnalytics,
+};
