@@ -1,4 +1,7 @@
 import { betterAuth } from "better-auth";
+import bcrypt from "bcrypt";
+import { createHash } from "node:crypto";
+import { verifyPassword as verifyBetterAuthPassword } from "better-auth/crypto";
 import { prismaAdapter } from "better-auth/adapters/prisma";
 import { prisma } from "./prisma";
 import { UserRole, UserStatus } from "../../generated/prisma/enums"; 
@@ -15,6 +18,23 @@ export const auth = betterAuth({
     }),
     emailAndPassword: {
         enabled: true,
+        password: {
+            hash: async (password) =>
+                bcrypt.hash(
+                    createHash("sha256").update(password, "utf8").digest("hex"),
+                    12,
+                ),
+            verify: async ({ hash, password }) => {
+                if (!hash.startsWith("$2")) {
+                    return verifyBetterAuthPassword({ hash, password });
+                }
+
+                const passwordDigest = createHash("sha256")
+                    .update(password, "utf8")
+                    .digest("hex");
+                return bcrypt.compare(passwordDigest, hash);
+            },
+        },
     },
      socialProviders: {
     google: {

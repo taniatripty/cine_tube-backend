@@ -29,6 +29,7 @@ const registerUser = async (payload: RegisterUserPayload) => {
       password,
     },
   });
+
    const accessToken =tokenUtils.getAccessToken({
         userId: data.user.id,
         role: data.user.role,
