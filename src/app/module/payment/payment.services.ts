@@ -617,6 +617,7 @@ export const PaymentService = {
       include: {
         subscription: true,
         mediaAccesses: {
+          where: { revokedAt: null },
           include: {
             media: {
               select: {
@@ -643,10 +644,11 @@ export const PaymentService = {
   ) => {
     return prisma.$transaction(
       async (tx) => {
-        const payment = await tx.payment.findFirst({
-          where: { id: payload.paymentId, userId: user.userId },
+        const payment = await tx.payment.findUnique({
+          where: { id: payload.paymentId },
           select: {
             id: true,
+            userId: true,
             status: true,
             stripePaymentIntentId: true,
           },
@@ -654,6 +656,13 @@ export const PaymentService = {
 
         if (!payment) {
           throw new AppError(status.NOT_FOUND, "Payment not found.");
+        }
+
+        if (payment.userId !== user.userId) {
+          throw new AppError(
+            status.FORBIDDEN,
+            "You are not authorized to request a refund for this payment.",
+          );
         }
 
         if (payment.status !== PaymentStatus.PAID) {
@@ -787,9 +796,18 @@ export const PaymentService = {
           id: request.id,
           status: RefundRequestStatus.PROCESSING,
         },
-        data: { status: RefundRequestStatus.FAILED },
+        data: {
+          status: RefundRequestStatus.FAILED,
+          adminNote:
+            error instanceof Error
+              ? error.message
+              : "Stripe refund request failed.",
+        },
       });
-      throw error;
+      throw new AppError(
+        status.BAD_GATEWAY,
+        "Refund could not be processed. Please try again later or contact support.",
+      );
     }
 
     if (refund.status === "failed" || refund.status === "canceled") {
@@ -803,7 +821,7 @@ export const PaymentService = {
       });
       throw new AppError(
         status.BAD_GATEWAY,
-        `Stripe refund ${refund.status}${refund.failure_reason ? `: ${refund.failure_reason}` : "."}`,
+        "Refund could not be processed. Please try again later or contact support.",
       );
     }
 
