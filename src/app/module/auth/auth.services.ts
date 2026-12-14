@@ -137,24 +137,23 @@ const getMe = async (user: IRequest) => {
 };
 
 const getnewRefreshToken=async(refreshToken:string,sessionToken:string)=>{
-  const sessionTokenExists= await prisma.session.findFirst({
-    where:{
-      token:sessionToken
-    },
-    include:{
-      user:true
-    }
-  })
-  if(!sessionTokenExists){
-    throw new AppError(status.NOT_FOUND,`user is not exists`)
-  }
-
-  
   const varifyRefreshToken= jwtutils.verifyToken(refreshToken,envVars.REFRESH_TOKEN_SECRET)
-  if(!varifyRefreshToken.success && varifyRefreshToken.error){
+  if(!varifyRefreshToken.success){
     throw new AppError(status.BAD_REQUEST,`invalid refresh token`)
   }
- const data=  varifyRefreshToken.data as JwtPayload
+  const data = varifyRefreshToken.data as JwtPayload;
+  const sessionTokenExists = await prisma.session.findFirst({
+    where: {
+      token: sessionToken,
+      expiresAt: {
+        gt: new Date(),
+      },
+    },
+  });
+  if (!sessionTokenExists || sessionTokenExists.userId !== data.userId) {
+    throw new AppError(status.UNAUTHORIZED, "invalid or expired session");
+  }
+
    const newaccessToken =tokenUtils.getAccessToken({
         userId: data.userId,
         role: data.role,
@@ -179,8 +178,7 @@ const getnewRefreshToken=async(refreshToken:string,sessionToken:string)=>{
         token:sessionToken
       },
        data : {
-            token : sessionToken,
-            expiresAt: new Date(Date.now() +   60 * 60 * 24 * 1000),
+            expiresAt: new Date(Date.now() + tokenUtils.refreshTokenCookieMaxAge),
             updatedAt: new Date(),
         }
 

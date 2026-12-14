@@ -4,6 +4,8 @@ import { envVars } from "../config/env";
 import { cookieUtils } from "./cookie";
 import { jwtutils } from "./jwt";
 
+const refreshTokenCookieMaxAge = 7 * 24 * 60 * 60 * 1000;
+
 const configuredAccessTokenExpiresIn =
   envVars.ACCESS_TOKEN_EXPIRESIN.trim();
 const accessTokenExpiresInPattern =
@@ -60,8 +62,7 @@ const setRefreshTokenCookie = (res: Response, token: string) => {
     secure: true,
     sameSite: "none",
     path: "/",
-    //7d
-    maxAge: 60 * 60 * 24 * 1000 * 7,
+    maxAge: refreshTokenCookieMaxAge,
   });
 };
 
@@ -71,8 +72,7 @@ const setBetterAuthCookie = (res: Response, token: string) => {
     secure: true,
     sameSite: "none",
     path: "/",
-    //1d
-    maxAge: 60 * 60 * 24 * 1000,
+    maxAge: refreshTokenCookieMaxAge,
   });
 };
 
@@ -84,6 +84,7 @@ export const tokenUtils = {
   setAccessToken,
   getRefreshToken,
   setRefreshTokenCookie,
+  refreshTokenCookieMaxAge,
   setAccessTokenCookie: setAccessToken,
   setBetterAuthCookie
 };
