@@ -616,6 +616,9 @@ export const PaymentService = {
       where: { userId: user.userId },
       include: {
         subscription: true,
+        refundRequests: {
+          include: {
+            reviewedBy: { select: { id: true, name: true, email: true } },  }},
         mediaAccesses: {
           where: { revokedAt: null },
           include: {
