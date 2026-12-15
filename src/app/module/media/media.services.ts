@@ -130,6 +130,13 @@ const getMediaById = async (id: string) => {
       genres: true,
       seasons: { include: { episodes: true } },
       credits: { include: { person: true } },
+      refundRequests: {
+        select: {
+          id: true,
+          status: true,
+          createdAt: true,
+        },
+      },
       mediaAvailabilities: { include: { Platform: true } },
       reviews:{
          where:{

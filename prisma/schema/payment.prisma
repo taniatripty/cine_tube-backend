@@ -36,6 +36,7 @@ model Payment {
 model RefundRequest {
   id                 String              @id @default(cuid())
   paymentId          String
+  mediaId            String?
   userId             String
   reason             String
   status             RefundRequestStatus @default(PENDING)
@@ -47,11 +48,13 @@ model RefundRequest {
   updatedAt          DateTime            @updatedAt
 
   payment    Payment @relation(fields: [paymentId], references: [id], onDelete: Cascade)
+  media      Media?  @relation(fields: [mediaId], references: [id], onDelete: SetNull)
   user       User    @relation(fields: [userId], references: [id], onDelete: Cascade)
   reviewedBy User?   @relation("RefundRequestReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
 
   @@index([userId, createdAt])
   @@index([paymentId, status])
+  @@index([mediaId])
   @@index([status, createdAt])
   @@map("refund_requests")
 }

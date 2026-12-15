@@ -654,6 +654,9 @@ export const PaymentService = {
             userId: true,
             status: true,
             stripePaymentIntentId: true,
+            mediaAccesses: {
+              select: { mediaId: true },
+            },
           },
         });
 
@@ -702,9 +705,16 @@ export const PaymentService = {
           );
         }
 
+        const mediaIds = new Set(
+          payment.mediaAccesses.map((access) => access.mediaId),
+        );
+        const mediaId =
+          mediaIds.size === 1 ? mediaIds.values().next().value ?? null : null;
+
         return tx.refundRequest.create({
           data: {
             paymentId: payment.id,
+            mediaId,
             userId: user.userId,
             reason: payload.reason,
           },

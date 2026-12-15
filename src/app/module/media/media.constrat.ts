@@ -41,6 +41,7 @@ export const mediaIncludeConfig = {
       person: true,
     },
   },
+  
   mediaAccess: {
     include: {
       user: true,
