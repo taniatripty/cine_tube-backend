@@ -40,6 +40,15 @@ const findPaymentIdByIntent = async (paymentIntentId: string) => {
   return payment?.id;
 };
 
+const getMediaIdFromPaymentGatewayData = (data: unknown): string | null => {
+  if (typeof data !== "object" || data === null || Array.isArray(data)) {
+    return null;
+  }
+
+  const mediaId = "mediaId" in data ? data.mediaId : null;
+  return typeof mediaId === "string" ? mediaId : null;
+};
+
 const sendPaymentConfirmation = async (paymentId: string) => {
   const payment = await prisma.payment.findUnique({
     where: { id: paymentId },
@@ -149,6 +158,7 @@ const updatePaymentFromEvent = async ({
       purpose: true,
       rentDuration: true,
       stripeEventId: true,
+      paymentGatewayData: true,
     },
   });
 
@@ -160,6 +170,8 @@ const updatePaymentFromEvent = async ({
     return { message: `Event ${event.id} was already processed` };
   }
 
+  const linkedMediaId =
+    mediaId ?? getMediaIdFromPaymentGatewayData(payment.paymentGatewayData);
   const where =
     status === PaymentStatus.REFUNDED
       ? { id: payment.id }
@@ -181,6 +193,7 @@ const updatePaymentFromEvent = async ({
         eventId: event.id,
         eventType: event.type,
         objectId: stripeObjectId,
+        ...(linkedMediaId ? { mediaId: linkedMediaId } : {}),
       },
     },
   });
@@ -190,9 +203,9 @@ const updatePaymentFromEvent = async ({
   }
 
   if (status === PaymentStatus.PAID && payment.purpose !== PaymentPurpose.SUBSCRIPTION) {
-    if (mediaId && accessType) {
+    if (linkedMediaId && accessType) {
       const existingAccess = await prisma.mediaAccess.findFirst({
-        where: { paymentId: payment.id, mediaId },
+        where: { paymentId: payment.id, mediaId: linkedMediaId },
         select: { id: true },
       });
 
@@ -211,7 +224,7 @@ const updatePaymentFromEvent = async ({
         await prisma.mediaAccess.create({
           data: {
             userId: payment.userId,
-            mediaId,
+          mediaId: linkedMediaId,
             paymentId: payment.id,
             type: accessType,
             expiresAt,
@@ -612,7 +625,7 @@ export const PaymentService = {
     };
   },
   getMyPayments: async (user: IRequest) => {
-    return prisma.payment.findMany({
+    const payments = await prisma.payment.findMany({
       where: { userId: user.userId },
       include: {
         subscription: true,
@@ -620,7 +633,6 @@ export const PaymentService = {
           include: {
             reviewedBy: { select: { id: true, name: true, email: true } },  }},
         mediaAccesses: {
-          where: { revokedAt: null },
           include: {
             media: {
               select: {
@@ -640,6 +652,31 @@ export const PaymentService = {
       },
       orderBy: { createdAt: "desc" },
     });
+
+    return payments.map((payment) => {
+      const mediaIds = new Set(
+        payment.mediaAccesses.map((access) => access.mediaId),
+      );
+      const paymentMediaId = getMediaIdFromPaymentGatewayData(
+        payment.paymentGatewayData,
+      );
+      if (paymentMediaId) {
+        mediaIds.add(paymentMediaId);
+      }
+      const fallbackMediaId =
+        mediaIds.size === 1 ? mediaIds.values().next().value ?? null : null;
+
+      return {
+        ...payment,
+        refundRequests: payment.refundRequests.map((request) => ({
+          ...request,
+          mediaId: request.mediaId ?? fallbackMediaId,
+        })),
+        mediaAccesses: payment.mediaAccesses.filter(
+          (access) => access.revokedAt === null,
+        ),
+      };
+    });
   },
   createRefundRequest: async (
     user: IRequest,
@@ -654,6 +691,7 @@ export const PaymentService = {
             userId: true,
             status: true,
             stripePaymentIntentId: true,
+            paymentGatewayData: true,
             mediaAccesses: {
               select: { mediaId: true },
             },
@@ -708,6 +746,12 @@ export const PaymentService = {
         const mediaIds = new Set(
           payment.mediaAccesses.map((access) => access.mediaId),
         );
+        const paymentMediaId = getMediaIdFromPaymentGatewayData(
+          payment.paymentGatewayData,
+        );
+        if (paymentMediaId) {
+          mediaIds.add(paymentMediaId);
+        }
         const mediaId =
           mediaIds.size === 1 ? mediaIds.values().next().value ?? null : null;
 
