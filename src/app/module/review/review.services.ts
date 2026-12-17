@@ -1,4 +1,5 @@
 import status from "http-status";
+import { ReviewStatus } from "../../../generated/prisma/enums";
 import AppError from "../../errorHandler/AppError";
 import { IRequest } from "../../interface/requestUser.interface";
 import { prisma } from "../../lib/prisma";
@@ -8,7 +9,6 @@ import {
   TSetReviewReactionInput,
   TUpdateReviewInput,
 } from "./review.interface";
-import { ReviewStatus } from "../../../generated/prisma/enums";
 
 const resolveAdminTagIds = async (payload: {
   tagId?: string;
@@ -18,10 +18,7 @@ const resolveAdminTagIds = async (payload: {
 }) => {
   const tagIds = Array.from(
     new Set(
-      [
-        ...(payload.tagId ? [payload.tagId] : []),
-        ...(payload.tagIds ?? []),
-      ]
+      [...(payload.tagId ? [payload.tagId] : []), ...(payload.tagIds ?? [])]
         .map((id) => id.trim())
         .filter((id) => id.length > 0),
     ),
@@ -163,7 +160,10 @@ const createReview = async (user: IRequest, payload: TCreateReviewInput) => {
   });
 
   if (existingReview) {
-    throw new AppError(status.CONFLICT, "You have already reviewed this media.");
+    throw new AppError(
+      status.CONFLICT,
+      "You have already reviewed this media.",
+    );
   }
 
   const resolvedTagIds = await resolveAdminTagIds(payload);
@@ -434,10 +434,7 @@ const updateReview = async (
   }
 
   if (review.status !== ReviewStatus.PENDING) {
-    throw new AppError(
-      status.FORBIDDEN,
-      "Only PENDING reviews can be edited.",
-    );
+    throw new AppError(status.FORBIDDEN, "Only PENDING reviews can be edited.");
   }
 
   const hasTagUpdate =
@@ -454,7 +451,9 @@ const updateReview = async (
       data: {
         ...(payload.rating !== undefined ? { rating: payload.rating } : {}),
         ...(payload.content !== undefined ? { content: payload.content } : {}),
-        ...(payload.isSpoiler !== undefined ? { isSpoiler: payload.isSpoiler } : {}),
+        ...(payload.isSpoiler !== undefined
+          ? { isSpoiler: payload.isSpoiler }
+          : {}),
         ...(hasTagUpdate
           ? {
               tags: {
