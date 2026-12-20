@@ -355,6 +355,8 @@ const syncSubscriptionFromStripe = async (
   const data = {
     userId,
     stripePriceId: item.price.id,
+    billingInterval: item.price.recurring?.interval ?? null,
+    billingIntervalCount: item.price.recurring?.interval_count ?? null,
     status,
     currentPeriodStart: new Date(item.current_period_start * 1000),
     currentPeriodEnd: new Date(item.current_period_end * 1000),

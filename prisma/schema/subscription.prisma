@@ -4,6 +4,8 @@ model Subscription {
   userId               String
   stripeSubscriptionId String @unique
   stripePriceId        String
+  billingInterval      String?
+  billingIntervalCount Int?
 
   status             SubscriptionStatus @default(INCOMPLETE)
   payment            Payment[]
