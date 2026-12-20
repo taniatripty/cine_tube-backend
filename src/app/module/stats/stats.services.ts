@@ -310,6 +310,12 @@ const getAdminStats = async () => {
       0,
     ),
     ...paymentCounts,
+    pieChart: Object.values(PaymentStatus).map((status) => ({
+      name: status,
+      value:
+        paymentStatusGroups.find((group) => group.status === status)?._count
+          ._all ?? 0,
+    })),
     revenueByCurrency: paidRevenueByCurrency.map(({ currency, _sum }) => ({
       currency,
       amount: _sum.amount?.toString() ?? "0",
