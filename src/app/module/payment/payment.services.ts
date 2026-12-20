@@ -274,7 +274,52 @@ const subscriptionStatusByStripeStatus: Record<string, SubscriptionStatus> = {
   incomplete_expired: SubscriptionStatus.CANCELED,
 };
 
-const syncSubscriptionFromStripe = async (subscriptionId: string) => {
+const getLatestInvoicePaymentIntentId = async (
+  subscription: Stripe.Subscription,
+) => {
+  const latestInvoice = subscription.latest_invoice;
+  if (!latestInvoice) {
+    return undefined;
+  }
+
+  const invoice =
+    typeof latestInvoice === "string"
+      ? await stripe.invoices.retrieve(latestInvoice)
+      : latestInvoice;
+  const isRecord = (value: unknown): value is Record<string, unknown> =>
+    typeof value === "object" && value !== null && !Array.isArray(value);
+  const invoicePayments = isRecord(invoice) && isRecord(invoice.payments)
+    ? invoice.payments.data
+    : undefined;
+
+  if (!Array.isArray(invoicePayments)) {
+    return undefined;
+  }
+
+  const payments: unknown[] = invoicePayments;
+  for (const invoicePayment of payments) {
+    const payment = isRecord(invoicePayment)
+      ? invoicePayment.payment
+      : undefined;
+    const paymentIntent = isRecord(payment)
+      ? payment.payment_intent
+      : undefined;
+
+    if (typeof paymentIntent === "string") {
+      return paymentIntent;
+    }
+    if (isRecord(paymentIntent) && typeof paymentIntent.id === "string") {
+      return paymentIntent.id;
+    }
+  }
+
+  return undefined;
+};
+
+const syncSubscriptionFromStripe = async (
+  subscriptionId: string,
+  stripeEventId: string,
+) => {
   const subscription = await stripe.subscriptions.retrieve(subscriptionId);
   const existing = await prisma.subscription.findUnique({
     where: { stripeSubscriptionId: subscription.id },
@@ -329,6 +374,15 @@ const syncSubscriptionFromStripe = async (subscriptionId: string) => {
   });
 
   if (paymentId) {
+    const existingPayment = await prisma.payment.findUnique({
+      where: { id: paymentId },
+      select: { stripePaymentIntentId: true },
+    });
+    const stripePaymentIntentId =
+      existingPayment?.stripePaymentIntentId ??
+      (existingPayment
+        ? await getLatestInvoicePaymentIntentId(subscription)
+        : undefined);
     const isPaid =
       status === SubscriptionStatus.ACTIVE ||
       status === SubscriptionStatus.TRIALING;
@@ -344,13 +398,19 @@ const syncSubscriptionFromStripe = async (subscriptionId: string) => {
         subscriptionId: result.id,
         status: isPaid ? PaymentStatus.PAID : PaymentStatus.UNPAID,
         paidAt: isPaid ? new Date() : null,
+        stripeEventId,
+        ...(stripePaymentIntentId ? { stripePaymentIntentId } : {}),
       },
     });
 
     if (paymentUpdate.count === 0) {
       await prisma.payment.updateMany({
-        where: { id: paymentId, subscriptionId: null },
-        data: { subscriptionId: result.id },
+        where: { id: paymentId },
+        data: {
+          subscriptionId: result.id,
+          stripeEventId,
+          ...(stripePaymentIntentId ? { stripePaymentIntentId } : {}),
+        },
       });
     } else if (isPaid) {
       await sendPaymentConfirmation(paymentId);
@@ -382,7 +442,7 @@ const handlerStripeWebhookEvent = async (event: Stripe.Event) => {
           );
         }
 
-        return syncSubscriptionFromStripe(subscriptionId);
+        return syncSubscriptionFromStripe(subscriptionId, event.id);
       }
 
       const paymentId = session.metadata?.paymentId;
@@ -426,7 +486,7 @@ const handlerStripeWebhookEvent = async (event: Stripe.Event) => {
     case "customer.subscription.updated":
     case "customer.subscription.deleted": {
       const subscription = event.data.object;
-      return syncSubscriptionFromStripe(subscription.id);
+      return syncSubscriptionFromStripe(subscription.id, event.id);
     }
 
     case "payment_intent.succeeded":

@@ -24,6 +24,15 @@ const createCheckout = async (
   }
 
   const amount = price.unit_amount ? price.unit_amount / 100 : 0;
+  const paymentGatewayData = {
+    gateway: "STRIPE",
+    type: "SUBSCRIPTION",
+    stripePriceId: price.id,
+    subscriptionDuration: {
+      interval: price.recurring?.interval ?? null,
+      intervalCount: price.recurring?.interval_count ?? null,
+    },
+  };
 
   const payment = await prisma.payment.create({
     data: {
@@ -33,13 +42,14 @@ const createCheckout = async (
       amount,
       transactionId: randomUUID(),
       status: PaymentStatus.UNPAID,
+      paymentGatewayData,
     },
   });
 
   const session = await stripe.checkout.sessions.create({
     mode: "subscription",
     customer_email: user.email,
-    success_url: `${envVars.FRONTEND_URL}/subscription/success?session_id={CHECKOUT_SESSION_ID}`,
+    success_url: `${envVars.FRONTEND_URL}`,
     cancel_url: `${envVars.FRONTEND_URL}/subscription/cancel`,
     line_items: [
       {
@@ -59,10 +69,34 @@ const createCheckout = async (
     },
   });
 
+  const paymentInfo = await prisma.payment.update({
+    where: { id: payment.id },
+    data: {
+      paymentGatewayData: {
+        ...paymentGatewayData,
+        stripeCheckoutSessionId: session.id,
+        stripeCheckoutUrl: session.url,
+      },
+    },
+    select: {
+      id: true,
+      purpose: true,
+      currency: true,
+      amount: true,
+      transactionId: true,
+      status: true,
+      stripeEventId: true,
+      stripePaymentIntentId: true,
+      paymentGatewayData: true,
+      createdAt: true,
+    },
+  });
+
   return {
     checkoutUrl: session.url,
     sessionId: session.id,
     paymentId: payment.id,
+    payment: paymentInfo,
   };
 };
 
