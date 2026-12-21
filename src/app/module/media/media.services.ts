@@ -9,6 +9,8 @@ import { mediaIncludeConfig } from "./media.constrat";
 import type { TMediaQuery } from "../../interface/query.interface";
 import { buildMediaQuery } from "../../utils/queryBuilder";
 import { MediaAccessService } from "../mediaAccess/mediaAccess.services";
+import { MediaStatus, NotificationType } from "../../../generated/prisma/enums";
+import { notificationService } from "../notification/notification.services";
 
 const hideStreamingUrls = <
   T extends { mediaAvailabilities: Array<{ streamingUrl: string }> },
@@ -73,7 +75,7 @@ const createMedia = async (payload: TCreateMediaInput) => {
     const purchasePrice =
       mediaData.purchasePrice ?? mediaData.price ?? null;
 
-    return transaction.media.create({
+    const media = await transaction.media.create({
       data: {
         ...mediaData,
         purchasePrice,
@@ -109,6 +111,19 @@ const createMedia = async (payload: TCreateMediaInput) => {
         mediaAvailabilities: { include: { Platform: true } },
       },
     });
+
+    if (media.status === MediaStatus.PUBLISHED) {
+      await notificationService.notifyUsers(transaction, {
+        type: NotificationType.NEW_MEDIA_PUBLISHED,
+        title: "New media published",
+        message: "A new movie or series is available",
+        entityType: "MEDIA",
+        entityId: media.id,
+        dedupeKey: `media-published:${media.id}`,
+      });
+    }
+
+    return media;
   });
 };
 
@@ -239,18 +254,34 @@ const updateMediaStatus = async (
       id: mediaId,
       isDeleted: false,
     },
-    select: { id: true },
+    select: { id: true, status: true },
   });
 
   if (!media) {
     throw new AppError(status.NOT_FOUND, "Media not found.");
   }
 
-  return prisma.media.update({
-    where: { id: media.id },
-    data: {
-      status: payload.status,
-    },
+  return prisma.$transaction(async (transaction) => {
+    const updatedMedia = await transaction.media.update({
+      where: { id: media.id },
+      data: { status: payload.status },
+    });
+
+    if (
+      media.status !== MediaStatus.PUBLISHED &&
+      payload.status === MediaStatus.PUBLISHED
+    ) {
+      await notificationService.notifyUsers(transaction, {
+        type: NotificationType.NEW_MEDIA_PUBLISHED,
+        title: "New media published",
+        message: "A new movie or series is available",
+        entityType: "MEDIA",
+        entityId: media.id,
+        dedupeKey: `media-published:${media.id}`,
+      });
+    }
+
+    return updatedMedia;
   });
 };
 

@@ -8,7 +8,8 @@ import {
   TSetCommentReactionInput,
   TUpdateCommentInput,
 } from "./comment.interface";
-import { CommentStatus } from "../../../generated/prisma/enums";
+import { CommentStatus, NotificationType } from "../../../generated/prisma/enums";
+import { notificationService } from "../notification/notification.services";
 
 const commentDetailsInclude = {
   review: {
@@ -151,7 +152,31 @@ const createComment = async (
           replyCount: { increment: 1 },
         },
       });
+
+      const parentComment = await transaction.comment.findUnique({
+        where: { id: payload.parentId },
+        select: { userId: true },
+      });
+      if (parentComment && parentComment.userId !== user.userId) {
+        await notificationService.notifyUser(transaction, parentComment.userId, {
+          type: NotificationType.COMMENT_REPLY,
+          title: "New comment reply",
+          message: "Someone replied to your comment",
+          entityType: "COMMENT",
+          entityId: comment.id,
+          dedupeKey: `comment-reply:${comment.id}`,
+        });
+      }
     }
+
+    await notificationService.notifyAdmins(transaction, {
+      type: NotificationType.NEW_COMMENT_SUBMITTED,
+      title: "New comment submitted",
+      message: "A comment requires moderation",
+      entityType: "COMMENT",
+      entityId: comment.id,
+      dedupeKey: `new-comment:${comment.id}`,
+    });
 
     return comment;
   });
@@ -164,25 +189,49 @@ const moderateComment = async (
 ) => {
   const comment = await prisma.comment.findUnique({
     where: { id: commentId },
-    select: { id: true },
+    select: { id: true, userId: true, status: true, updatedAt: true },
   });
 
   if (!comment) {
     throw new AppError(status.NOT_FOUND, "Comment not found.");
   }
 
-  return prisma.comment.update({
-    where: { id: comment.id },
-    data: {
-      status: payload.status,
-      moderatedBy: { connect: { id: user.userId } },
-      moderatedAt: new Date(),
-    },
-    include: {
-      moderatedBy: {
-        select: { id: true, name: true, email: true },
+  return prisma.$transaction(async (transaction) => {
+    const updatedComment = await transaction.comment.update({
+      where: { id: comment.id },
+      data: {
+        status: payload.status,
+        moderatedBy: { connect: { id: user.userId } },
+        moderatedAt: new Date(),
       },
-    },
+      include: {
+        moderatedBy: {
+          select: { id: true, name: true, email: true },
+        },
+      },
+    });
+
+    if (
+      comment.status !== payload.status &&
+      (payload.status === CommentStatus.APPROVED ||
+        payload.status === CommentStatus.REJECTED)
+    ) {
+      const isApproved = payload.status === CommentStatus.APPROVED;
+      await notificationService.notifyUser(transaction, comment.userId, {
+        type: isApproved
+          ? NotificationType.COMMENT_APPROVED
+          : NotificationType.COMMENT_REJECTED,
+        title: isApproved ? "Comment approved" : "Comment rejected",
+        message: isApproved
+          ? "Your comment has been approved"
+          : "Your comment was rejected",
+        entityType: "COMMENT",
+        entityId: comment.id,
+        dedupeKey: `comment-status:${comment.id}:${payload.status}:${comment.updatedAt.toISOString()}`,
+      });
+    }
+
+    return updatedComment;
   });
 };
 

@@ -8,6 +8,7 @@ import {
   RentDuration,
   SubscriptionStatus,
   UserRole,
+  NotificationType,
 } from "../../../generated/prisma/enums";
 import { stripe } from "../../config/stripe.config";
 import { prisma } from "../../lib/prisma";
@@ -19,6 +20,7 @@ import { randomUUID } from "node:crypto";
 import { sendEmail } from "../../utils/email";
 import { uploadFileToCloudinary } from "../../config/cloudinary.config";
 import { generatePaymentReceiptPdf } from "./payment.utils";
+import { notificationService } from "../notification/notification.services";
 
 type PaymentEventUpdate = {
   event: Stripe.Event;
@@ -182,67 +184,128 @@ const updatePaymentFromEvent = async ({
           },
         };
 
-  const result = await prisma.payment.updateMany({
-    where,
-    data: {
-      status,
-      stripeEventId: event.id,
-      ...(paymentIntentId ? { stripePaymentIntentId: paymentIntentId } : {}),
-      ...(paidAt ? { paidAt } : {}),
-      paymentGatewayData: {
-        eventId: event.id,
-        eventType: event.type,
-        objectId: stripeObjectId,
-        ...(linkedMediaId ? { mediaId: linkedMediaId } : {}),
+  const result = await prisma.$transaction(async (transaction) => {
+    const updateResult = await transaction.payment.updateMany({
+      where,
+      data: {
+        status,
+        stripeEventId: event.id,
+        ...(paymentIntentId ? { stripePaymentIntentId: paymentIntentId } : {}),
+        ...(paidAt ? { paidAt } : {}),
+        paymentGatewayData: {
+          eventId: event.id,
+          eventType: event.type,
+          objectId: stripeObjectId,
+          ...(linkedMediaId ? { mediaId: linkedMediaId } : {}),
+        },
       },
-    },
+    });
+
+    if (updateResult.count === 0) {
+      return updateResult;
+    }
+
+    if (status === PaymentStatus.PAID) {
+      await notificationService.notifyUser(transaction, payment.userId, {
+        type: NotificationType.PAYMENT_SUCCESSFUL,
+        title: "Payment successful",
+        message: "Your payment was successful",
+        entityType: "PAYMENT",
+        entityId: payment.id,
+        dedupeKey: `payment-success:${payment.id}`,
+      });
+      await notificationService.notifyAdmins(transaction, {
+        type: NotificationType.NEW_PAYMENT,
+        title: "New payment",
+        message: "A payment was completed",
+        entityType: "PAYMENT",
+        entityId: payment.id,
+        dedupeKey: `new-payment:${payment.id}`,
+      });
+    } else if (
+      status === PaymentStatus.UNPAID &&
+      (event.type === "checkout.session.async_payment_failed" ||
+        event.type === "payment_intent.payment_failed")
+    ) {
+      await notificationService.notifyUser(transaction, payment.userId, {
+        type: NotificationType.PAYMENT_FAILED,
+        title: "Payment failed",
+        message: "Your payment could not be processed",
+        entityType: "PAYMENT",
+        entityId: payment.id,
+        dedupeKey: `payment-failed:${payment.id}:${event.id}`,
+      });
+      if (payment.purpose === PaymentPurpose.SUBSCRIPTION) {
+        await notificationService.notifyAdmins(transaction, {
+          type: NotificationType.SUBSCRIPTION_ISSUE,
+          title: "Subscription issue",
+          message: "A subscription payment failed",
+          entityType: "PAYMENT",
+          entityId: payment.id,
+          dedupeKey: `subscription-payment-failed:${payment.id}:${event.id}`,
+        });
+      }
+    } else if (status === PaymentStatus.REFUNDED) {
+      await notificationService.notifyUser(transaction, payment.userId, {
+        type: NotificationType.REFUND_SUCCESSFUL,
+        title: "Refund successful",
+        message: "Your refund has been processed",
+        entityType: "PAYMENT",
+        entityId: payment.id,
+        dedupeKey: `refund-success:${payment.id}`,
+      });
+    }
+
+    if (
+      status === PaymentStatus.PAID &&
+      payment.purpose !== PaymentPurpose.SUBSCRIPTION
+    ) {
+      if (linkedMediaId && accessType) {
+        const existingAccess = await transaction.mediaAccess.findFirst({
+          where: { paymentId: payment.id, mediaId: linkedMediaId },
+          select: { id: true },
+        });
+
+        if (!existingAccess) {
+          let expiresAt: Date | null = null;
+          const startDate = paidAt ?? new Date();
+
+          if (accessType === AccessType.RENT_MONTH) {
+            expiresAt = new Date(startDate);
+            expiresAt.setUTCMonth(expiresAt.getUTCMonth() + 1);
+          } else if (accessType === AccessType.RENT_YEAR) {
+            expiresAt = new Date(startDate);
+            expiresAt.setUTCFullYear(expiresAt.getUTCFullYear() + 1);
+          }
+
+          await transaction.mediaAccess.create({
+            data: {
+              userId: payment.userId,
+              mediaId: linkedMediaId,
+              paymentId: payment.id,
+              type: accessType,
+              expiresAt,
+            },
+          });
+        }
+      }
+    }
+
+    if (status === PaymentStatus.REFUNDED) {
+      await transaction.mediaAccess.updateMany({
+        where: { paymentId: payment.id, revokedAt: null },
+        data: { revokedAt: paidAt ?? new Date() },
+      });
+    }
+    return updateResult;
   });
 
   if (result.count === 0) {
     return { message: `Ignoring stale event ${event.id} for payment ${paymentId}` };
   }
 
-  if (status === PaymentStatus.PAID && payment.purpose !== PaymentPurpose.SUBSCRIPTION) {
-    if (linkedMediaId && accessType) {
-      const existingAccess = await prisma.mediaAccess.findFirst({
-        where: { paymentId: payment.id, mediaId: linkedMediaId },
-        select: { id: true },
-      });
-
-      if (!existingAccess) {
-        let expiresAt: Date | null = null;
-        const startDate = paidAt ?? new Date();
-
-        if (accessType === AccessType.RENT_MONTH) {
-          expiresAt = new Date(startDate);
-          expiresAt.setUTCMonth(expiresAt.getUTCMonth() + 1);
-        } else if (accessType === AccessType.RENT_YEAR) {
-          expiresAt = new Date(startDate);
-          expiresAt.setUTCFullYear(expiresAt.getUTCFullYear() + 1);
-        }
-
-        await prisma.mediaAccess.create({
-          data: {
-            userId: payment.userId,
-          mediaId: linkedMediaId,
-            paymentId: payment.id,
-            type: accessType,
-            expiresAt,
-          },
-        });
-      }
-    }
-  }
-
   if (status === PaymentStatus.PAID) {
     await sendPaymentConfirmation(payment.id);
-  }
-
-  if (status === PaymentStatus.REFUNDED) {
-    await prisma.mediaAccess.updateMany({
-      where: { paymentId: payment.id, revokedAt: null },
-      data: { revokedAt: paidAt ?? new Date() },
-    });
   }
 
   return { message: `Payment ${paymentId} updated to ${status}` };
@@ -366,59 +429,159 @@ const syncSubscriptionFromStripe = async (
       : null,
   };
 
-  const result = await prisma.subscription.upsert({
-    where: { stripeSubscriptionId: subscription.id },
-    create: {
-      ...data,
-      stripeSubscriptionId: subscription.id,
-    },
-    update: data,
-  });
-
+  let stripePaymentIntentId: string | undefined;
   if (paymentId) {
     const existingPayment = await prisma.payment.findUnique({
       where: { id: paymentId },
       select: { stripePaymentIntentId: true },
     });
-    const stripePaymentIntentId =
+    stripePaymentIntentId =
       existingPayment?.stripePaymentIntentId ??
       (existingPayment
         ? await getLatestInvoicePaymentIntentId(subscription)
         : undefined);
-    const isPaid =
-      status === SubscriptionStatus.ACTIVE ||
-      status === SubscriptionStatus.TRIALING;
-    const paymentUpdate = await prisma.payment.updateMany({
-      where: {
-        id: paymentId,
-        subscriptionId: null,
-        status: {
-          notIn: [PaymentStatus.PAID, PaymentStatus.REFUNDED],
-        },
-      },
-      data: {
-        subscriptionId: result.id,
-        status: isPaid ? PaymentStatus.PAID : PaymentStatus.UNPAID,
-        paidAt: isPaid ? new Date() : null,
-        stripeEventId,
-        ...(stripePaymentIntentId ? { stripePaymentIntentId } : {}),
+  }
+
+  const isPaid =
+    status === SubscriptionStatus.ACTIVE ||
+    status === SubscriptionStatus.TRIALING;
+  const { result, paymentPaid } = await prisma.$transaction(async (transaction) => {
+    const previous = await transaction.subscription.findUnique({
+      where: { stripeSubscriptionId: subscription.id },
+      select: {
+        status: true,
+        cancelAtPeriodEnd: true,
       },
     });
+    const syncedSubscription = await transaction.subscription.upsert({
+      where: { stripeSubscriptionId: subscription.id },
+      create: {
+        ...data,
+        stripeSubscriptionId: subscription.id,
+      },
+      update: data,
+    });
 
-    if (paymentUpdate.count === 0) {
-      await prisma.payment.updateMany({
-        where: { id: paymentId },
+    const wasActive =
+      previous?.status === SubscriptionStatus.ACTIVE ||
+      previous?.status === SubscriptionStatus.TRIALING;
+    if (isPaid && !wasActive) {
+      await notificationService.notifyUser(transaction, userId, {
+        type: NotificationType.SUBSCRIPTION_SUCCESSFUL,
+        title: "Subscription successful",
+        message: "Your subscription is now active",
+        entityType: "SUBSCRIPTION",
+        entityId: syncedSubscription.id,
+        dedupeKey: `subscription-active:${syncedSubscription.id}:${stripeEventId}`,
+      });
+    }
+
+    if (data.cancelAtPeriodEnd && !previous?.cancelAtPeriodEnd) {
+      await notificationService.notifyUser(transaction, userId, {
+        type: NotificationType.SUBSCRIPTION_EXPIRING,
+        title: "Subscription expiring",
+        message: "Your subscription will expire soon",
+        entityType: "SUBSCRIPTION",
+        entityId: syncedSubscription.id,
+        dedupeKey: `subscription-expiring:${syncedSubscription.id}:${stripeEventId}`,
+      });
+    }
+
+    if (
+      status === SubscriptionStatus.CANCELED &&
+      previous?.status !== SubscriptionStatus.CANCELED
+    ) {
+      await notificationService.notifyUser(transaction, userId, {
+        type: NotificationType.SUBSCRIPTION_EXPIRED,
+        title: "Subscription expired",
+        message: "Your premium access has expired",
+        entityType: "SUBSCRIPTION",
+        entityId: syncedSubscription.id,
+        dedupeKey: `subscription-expired:${syncedSubscription.id}:${stripeEventId}`,
+      });
+    }
+
+    const hasPaymentIssue =
+      status === SubscriptionStatus.PAST_DUE ||
+      status === SubscriptionStatus.UNPAID;
+    if (hasPaymentIssue && previous?.status !== status) {
+      await notificationService.notifyUser(transaction, userId, {
+        type: NotificationType.PAYMENT_FAILED,
+        title: "Payment failed",
+        message: "Your payment could not be processed",
+        entityType: "SUBSCRIPTION",
+        entityId: syncedSubscription.id,
+        dedupeKey: `subscription-payment-failed:${syncedSubscription.id}:${stripeEventId}`,
+      });
+      await notificationService.notifyAdmins(transaction, {
+        type: NotificationType.SUBSCRIPTION_ISSUE,
+        title: "Subscription issue",
+        message: "A subscription payment failed",
+        entityType: "SUBSCRIPTION",
+        entityId: syncedSubscription.id,
+        dedupeKey: `subscription-issue:${syncedSubscription.id}:${stripeEventId}`,
+      });
+    }
+
+    let paymentPaid = false;
+    if (paymentId) {
+      const paymentUpdate = await transaction.payment.updateMany({
+        where: {
+          id: paymentId,
+          subscriptionId: null,
+          status: {
+            notIn: [PaymentStatus.PAID, PaymentStatus.REFUNDED],
+          },
+        },
         data: {
-          subscriptionId: result.id,
+          subscriptionId: syncedSubscription.id,
+          status: isPaid ? PaymentStatus.PAID : PaymentStatus.UNPAID,
+          paidAt: isPaid ? new Date() : null,
           stripeEventId,
           ...(stripePaymentIntentId ? { stripePaymentIntentId } : {}),
         },
       });
-    } else if (isPaid) {
-      await sendPaymentConfirmation(paymentId);
-    }
-  }
 
+      if (paymentUpdate.count === 0) {
+        await transaction.payment.updateMany({
+          where: { id: paymentId },
+          data: {
+            subscriptionId: syncedSubscription.id,
+            stripeEventId,
+            ...(stripePaymentIntentId ? { stripePaymentIntentId } : {}),
+          },
+        });
+      } else if (isPaid) {
+        const payment = await transaction.payment.findUniqueOrThrow({
+          where: { id: paymentId },
+          select: { userId: true },
+        });
+        await notificationService.notifyUser(transaction, payment.userId, {
+          type: NotificationType.PAYMENT_SUCCESSFUL,
+          title: "Payment successful",
+          message: "Your payment was successful",
+          entityType: "PAYMENT",
+          entityId: paymentId,
+          dedupeKey: `payment-success:${paymentId}`,
+        });
+        await notificationService.notifyAdmins(transaction, {
+          type: NotificationType.NEW_PAYMENT,
+          title: "New payment",
+          message: "A payment was completed",
+          entityType: "PAYMENT",
+          entityId: paymentId,
+          dedupeKey: `new-payment:${paymentId}`,
+        });
+        paymentPaid = true;
+      }
+    }
+
+    return { result: syncedSubscription, paymentPaid };
+  });
+
+  if (paymentId && paymentPaid) {
+    await sendPaymentConfirmation(paymentId);
+  }
   return result;
 };
 
@@ -817,7 +980,7 @@ export const PaymentService = {
         const mediaId =
           mediaIds.size === 1 ? mediaIds.values().next().value ?? null : null;
 
-        return tx.refundRequest.create({
+        const refundRequest = await tx.refundRequest.create({
           data: {
             paymentId: payment.id,
             mediaId,
@@ -825,6 +988,15 @@ export const PaymentService = {
             reason: payload.reason,
           },
         });
+        await notificationService.notifyAdmins(tx, {
+          type: NotificationType.REFUND_REQUESTED,
+          title: "Refund requested",
+          message: "A user requested a refund",
+          entityType: "REFUND_REQUEST",
+          entityId: refundRequest.id,
+          dedupeKey: `refund-request:${refundRequest.id}`,
+        });
+        return refundRequest;
       },
       { isolationLevel: "Serializable" },
     );
@@ -970,6 +1142,14 @@ export const PaymentService = {
             status: RefundRequestStatus.REFUNDED,
             stripeRefundId: refund.id,
           },
+        });
+        await notificationService.notifyUser(tx, request.userId, {
+          type: NotificationType.REFUND_SUCCESSFUL,
+          title: "Refund successful",
+          message: "Your refund has been processed",
+          entityType: "REFUND_REQUEST",
+          entityId: request.id,
+          dedupeKey: `refund-success:${request.payment.id}`,
         });
       });
     } else {

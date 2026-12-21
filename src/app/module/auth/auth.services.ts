@@ -7,6 +7,8 @@ import status from "http-status";
 import { jwtutils } from "../../utils/jwt";
 import { envVars } from "../../config/env";
 import { JwtPayload } from "jsonwebtoken";
+import { notificationService } from "../notification/notification.services";
+import { NotificationType } from "../../../generated/prisma/enums";
 
 type RegisterUserPayload = {
   name: string;
@@ -28,6 +30,15 @@ const registerUser = async (payload: RegisterUserPayload) => {
       email,
       password,
     },
+  });
+
+  await notificationService.notifyAdmins(prisma, {
+    type: NotificationType.NEW_USER_REGISTRATION,
+    title: "New user registration",
+    message: "A new user joined Cine Tube",
+    entityType: "USER",
+    entityId: data.user.id,
+    dedupeKey: `new-user:${data.user.id}`,
   });
 
    const accessToken =tokenUtils.getAccessToken({
@@ -282,6 +293,14 @@ const googleLoginSuccess=async(session:Record<string,any>)=>{
       email:session.user.email
      }
     })
+    await notificationService.notifyAdmins(prisma, {
+      type: NotificationType.NEW_USER_REGISTRATION,
+      title: "New user registration",
+      message: "A new user joined Cine Tube",
+      entityType: "USER",
+      entityId: session.user.id,
+      dedupeKey: `new-user:${session.user.id}`,
+    });
   }
   const accessToken =tokenUtils.getAccessToken({
         userId: session.user.id,

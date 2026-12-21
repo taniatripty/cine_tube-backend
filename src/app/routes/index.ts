@@ -17,6 +17,7 @@ import { commentRoutes } from "../module/commnet/comment.routes";
 import { contentReportRoutes } from "../module/contentReport/contentReport.routes";
 import { userRoutes } from "../module/user/user.routes";
 import { statsRoutes } from "../module/stats/stats.routes";
+import { notificationRoutes } from "../module/notification/notification.routes";
 
 
 
@@ -40,5 +41,6 @@ router.use("/comments", commentRoutes);
 router.use("/content-reports", contentReportRoutes);
 router.use("/users", userRoutes);
 router.use("/stats", statsRoutes);
+router.use("/notifications", notificationRoutes);
 
 export const indexRoutes=router;

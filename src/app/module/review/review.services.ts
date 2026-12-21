@@ -1,5 +1,5 @@
 import status from "http-status";
-import { ReviewStatus } from "../../../generated/prisma/enums";
+import { NotificationType, ReviewStatus } from "../../../generated/prisma/enums";
 import AppError from "../../errorHandler/AppError";
 import { IRequest } from "../../interface/requestUser.interface";
 import { prisma } from "../../lib/prisma";
@@ -9,6 +9,7 @@ import {
   TSetReviewReactionInput,
   TUpdateReviewInput,
 } from "./review.interface";
+import { notificationService } from "../notification/notification.services";
 
 const resolveAdminTagIds = async (payload: {
   tagId?: string;
@@ -204,6 +205,15 @@ const createReview = async (user: IRequest, payload: TCreateReviewInput) => {
       },
     });
 
+    await notificationService.notifyAdmins(transaction, {
+      type: NotificationType.NEW_REVIEW_SUBMITTED,
+      title: "New review submitted",
+      message: "A review requires moderation",
+      entityType: "REVIEW",
+      entityId: review.id,
+      dedupeKey: `new-review:${review.id}`,
+    });
+
     return { ...review, media: updatedMedia };
   });
 };
@@ -215,28 +225,52 @@ const moderateReview = async (
 ) => {
   const review = await prisma.review.findUnique({
     where: { id: reviewId },
-    select: { id: true },
+    select: { id: true, userId: true, status: true, updatedAt: true },
   });
 
   if (!review) {
     throw new AppError(status.NOT_FOUND, "Review not found.");
   }
 
-  return prisma.review.update({
-    where: { id: review.id },
-    data: {
-      status: payload.status,
-      moderator: { connect: { id: user.userId } },
-      moderatedAt: new Date(),
-      ...(payload.moderationNote !== undefined
-        ? { moderationNote: payload.moderationNote }
-        : {}),
-    },
-    include: {
-      moderator: {
-        select: { id: true, name: true, email: true },
+  return prisma.$transaction(async (transaction) => {
+    const updatedReview = await transaction.review.update({
+      where: { id: review.id },
+      data: {
+        status: payload.status,
+        moderator: { connect: { id: user.userId } },
+        moderatedAt: new Date(),
+        ...(payload.moderationNote !== undefined
+          ? { moderationNote: payload.moderationNote }
+          : {}),
       },
-    },
+      include: {
+        moderator: {
+          select: { id: true, name: true, email: true },
+        },
+      },
+    });
+
+    if (
+      review.status !== payload.status &&
+      (payload.status === ReviewStatus.APPROVED ||
+        payload.status === ReviewStatus.REJECTED)
+    ) {
+      const isApproved = payload.status === ReviewStatus.APPROVED;
+      await notificationService.notifyUser(transaction, review.userId, {
+        type: isApproved
+          ? NotificationType.REVIEW_APPROVED
+          : NotificationType.REVIEW_REJECTED,
+        title: isApproved ? "Review approved" : "Review rejected",
+        message: isApproved
+          ? "Your review has been approved"
+          : "Your review was rejected",
+        entityType: "REVIEW",
+        entityId: review.id,
+        dedupeKey: `review-status:${review.id}:${payload.status}:${review.updatedAt.toISOString()}`,
+      });
+    }
+
+    return updatedReview;
   });
 };
 
@@ -248,12 +282,22 @@ const setReviewReaction = async (
   return prisma.$transaction(async (transaction) => {
     const review = await transaction.review.findUnique({
       where: { id: reviewId },
-      select: { id: true, mediaId: true },
+      select: { id: true, mediaId: true, userId: true },
     });
 
     if (!review) {
       throw new AppError(status.NOT_FOUND, "Review not found.");
     }
+
+    const existingReaction = await transaction.reviewLike.findUnique({
+      where: {
+        userId_reviewId: {
+          userId: user.userId,
+          reviewId: review.id,
+        },
+      },
+      select: { userId: true },
+    });
 
     const reaction = await transaction.reviewLike.upsert({
       where: {
@@ -315,6 +359,17 @@ const setReviewReaction = async (
         },
       },
     });
+
+    if (!existingReaction && review.userId !== user.userId) {
+      await notificationService.notifyUser(transaction, review.userId, {
+        type: NotificationType.REVIEW_REACTION,
+        title: "New reaction",
+        message: "Someone reacted to your review",
+        entityType: "REVIEW",
+        entityId: review.id,
+        dedupeKey: `review-reaction:${review.id}:${user.userId}`,
+      });
+    }
 
     const totalMediaReactions = await transaction.reviewLike.count({
       where: {
