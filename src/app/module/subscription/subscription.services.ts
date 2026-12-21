@@ -7,6 +7,7 @@ import { prisma } from "../../lib/prisma";
 import {
   PaymentPurpose,
   PaymentStatus,
+  SubscriptionStatus,
 } from "../../../generated/prisma/enums";
 import { TCreateSubscriptionCheckoutInput } from "./subscription.interface";
 import { randomUUID } from "node:crypto";
@@ -20,6 +21,41 @@ const createCheckout = async (
     throw new AppError(
       status.BAD_REQUEST,
       "Only active recurring Stripe prices can create subscriptions.",
+    );
+  }
+
+  const now = new Date();
+  const existingSubscription = await prisma.subscription.findFirst({
+    where: {
+      userId: user.userId,
+      stripePriceId: price.id,
+      OR: [
+        {
+          status: {
+            in: [
+              SubscriptionStatus.ACTIVE,
+              SubscriptionStatus.TRIALING,
+              SubscriptionStatus.PAST_DUE,
+            ],
+          },
+          OR: [
+            { currentPeriodEnd: null },
+            { currentPeriodEnd: { gt: now } },
+          ],
+        },
+        {
+          status: SubscriptionStatus.CANCELED,
+          currentPeriodEnd: { gt: now },
+        },
+      ],
+    },
+    select: { id: true },
+  });
+
+  if (existingSubscription) {
+    throw new AppError(
+      status.CONFLICT,
+      "You already have an active subscription for this plan.",
     );
   }
 
