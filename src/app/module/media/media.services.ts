@@ -8,6 +8,20 @@ import {
 import { mediaIncludeConfig } from "./media.constrat";
 import type { TMediaQuery } from "../../interface/query.interface";
 import { buildMediaQuery } from "../../utils/queryBuilder";
+import { MediaAccessService } from "../mediaAccess/mediaAccess.services";
+
+const hideStreamingUrls = <
+  T extends { mediaAvailabilities: Array<{ streamingUrl: string }> },
+>(
+  media: T,
+  canStream: boolean,
+) => ({
+  ...media,
+  mediaAvailabilities: media.mediaAvailabilities.map(
+    ({ streamingUrl, ...availability }) =>
+      canStream ? { ...availability, streamingUrl } : availability,
+  ),
+});
 
 const createMedia = async (payload: TCreateMediaInput) => {
   const { genreIds, credits, availabilities, ...mediaData } = payload;
@@ -98,7 +112,7 @@ const createMedia = async (payload: TCreateMediaInput) => {
   });
 };
 
-const getAllMedia = async (query: TMediaQuery) => {
+const getAllMedia = async (query: TMediaQuery, userId?: string) => {
   const queryOptions = buildMediaQuery(query);
   const [result, total] = await Promise.all([
     prisma.media.findMany({
@@ -107,9 +121,25 @@ const getAllMedia = async (query: TMediaQuery) => {
     }),
     prisma.media.count({ where: queryOptions.where }),
   ]);
+  const premiumMediaIds = result
+    .filter(({ isPremium }) => isPremium)
+    .map(({ id }) => id);
+  const accessibleMediaIds = userId
+    ? new Set(
+        await MediaAccessService.getAccessibleMediaIds(
+          userId,
+          premiumMediaIds,
+        ),
+      )
+    : new Set<string>();
 
   return {
-    data: result,
+    data: result.map((media) =>
+      hideStreamingUrls(
+        media,
+        !media.isPremium || accessibleMediaIds.has(media.id),
+      ),
+    ),
     meta: {
       page: query.page,
       limit: query.limit,
@@ -119,8 +149,8 @@ const getAllMedia = async (query: TMediaQuery) => {
   };
 };
 
-const getMediaById = async (id: string) => {
-  const result = prisma.media.findFirst({
+const getMediaById = async (id: string, userId?: string) => {
+  const result = await prisma.media.findFirst({
     where: {
       id,
       isDeleted: false,
@@ -185,7 +215,19 @@ const getMediaById = async (id: string) => {
       }
     },
   });
-  return result;
+  if (!result) {
+    return result;
+  }
+
+  const canStream =
+    !result.isPremium ||
+    (userId
+      ? (
+          await MediaAccessService.getAccessibleMediaIds(userId, [result.id])
+        ).length > 0
+      : false);
+
+  return hideStreamingUrls(result, canStream);
 };
 
 const updateMediaStatus = async (

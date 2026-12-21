@@ -1,6 +1,6 @@
 import { Router } from "express";
 import { UserRole } from "../../../generated/prisma/enums";
-import { checkAuth } from "../../middleware/checkAuth";
+import { checkAuth, optionalAuth } from "../../middleware/checkAuth";
 import { validateRequest } from "../../middleware/validateRequest";
 import { multerUpload } from "../../config/multer.confing";
 import { mediaController } from "./media.controller";
@@ -13,12 +13,12 @@ const router = Router();
 
 router.get(
   "/all",
-
+  optionalAuth(UserRole.ADMIN, UserRole.USER),
   mediaController.getAllMedia,
 );
 router.get(
   "/:id",
-  
+  optionalAuth(UserRole.ADMIN, UserRole.USER),
   mediaController.getMediaById,
 );
 router.post(

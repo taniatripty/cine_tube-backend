@@ -139,3 +139,20 @@ export const checkAuth =
       next(error);
     }
   };
+
+export const optionalAuth =
+  (...authRoles: UserRole[]) =>
+  (req: Request, res: Response, next: NextFunction) => {
+    const sessionToken = cookieUtils.getCookie(
+      req,
+      "better-auth.session_token",
+    );
+    const accessToken = cookieUtils.getCookie(req, "accessToken");
+
+    if (!sessionToken && !accessToken) {
+      next();
+      return;
+    }
+
+    return checkAuth(...authRoles)(req, res, next);
+  };

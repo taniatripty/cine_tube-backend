@@ -31,7 +31,10 @@ const getAllMedia = catchAsync(async (req: Request, res: Response) => {
     Object.entries(req.query).map(([key, value]) => [key.trim(), value]),
   );
   const query = mediaQueryValidation.parse(normalizedQuery);
-  const { data, meta } = await mediaService.getAllMedia(query);
+  const { data, meta } = await mediaService.getAllMedia(
+    query,
+    req.user?.userId,
+  );
 
   sendResponse({
     res,
@@ -45,7 +48,7 @@ const getAllMedia = catchAsync(async (req: Request, res: Response) => {
 
 const getMediaById = catchAsync(async (req: Request, res: Response) => {
   const { id } = req.params;
-  const data = await mediaService.getMediaById(id as string);
+  const data = await mediaService.getMediaById(id as string, req.user?.userId);
 
   if (!data) {
     sendResponse({

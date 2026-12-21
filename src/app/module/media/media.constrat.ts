@@ -42,11 +42,6 @@ export const mediaIncludeConfig = {
     },
   },
   
-  mediaAccess: {
-    include: {
-      user: true,
-    },
-  },
   mediaAvailabilities: {
     include: {
       Platform: true,
