@@ -11,21 +11,14 @@ const getActiveSubscription = async (userId: string, now: Date) => {
   return prisma.subscription.findFirst({
     where: {
       userId,
-      OR: [
-        {
-          status: {
-            in: [
-              SubscriptionStatus.ACTIVE,
-              SubscriptionStatus.TRIALING,
-              SubscriptionStatus.PAST_DUE,
-            ],
-          },
-        },
-        {
-          status: SubscriptionStatus.CANCELED,
-          currentPeriodEnd: { gt: now },
-        },
-      ],
+      status: {
+        in: [
+          SubscriptionStatus.ACTIVE,
+          SubscriptionStatus.TRIALING,
+          SubscriptionStatus.PAST_DUE,
+        ],
+      },
+      cancelAtPeriodEnd: false,
       AND: [
         {
           OR: [
