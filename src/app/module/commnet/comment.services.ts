@@ -8,7 +8,8 @@ import {
   TSetCommentReactionInput,
   TUpdateCommentInput,
 } from "./comment.interface";
-import { CommentStatus, NotificationType } from "../../../generated/prisma/enums";
+import { CommentStatus } from "../../../generated/prisma/enums";
+import { NotificationType } from "../../../generated/prisma/enums";
 import { notificationService } from "../notification/notification.services";
 
 const commentDetailsInclude = {
@@ -219,8 +220,8 @@ const moderateComment = async (
       const isApproved = payload.status === CommentStatus.APPROVED;
       await notificationService.notifyUser(transaction, comment.userId, {
         type: isApproved
-          ? NotificationType.COMMENT_APPROVED
-          : NotificationType.COMMENT_REJECTED,
+          ? NotificationType.REVIEW_APPROVED
+          : NotificationType.REVIEW_REJECTED,
         title: isApproved ? "Comment approved" : "Comment rejected",
         message: isApproved
           ? "Your comment has been approved"
