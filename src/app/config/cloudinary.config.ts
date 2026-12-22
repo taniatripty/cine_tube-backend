@@ -42,7 +42,7 @@ export const uploadFileToCloudinary = async (
       .upload_stream(
         {
           resource_type: resourceType,
-          public_id: `${uniqueName}${extension === "pdf" ? ".pdf" : ""}`,
+          public_id: uniqueName,
           folder: `cine-tube/${folder}`,
         },
         (error, result) => {
