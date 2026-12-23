@@ -13,7 +13,12 @@ import { MediaStatus, NotificationType } from "../../../generated/prisma/enums";
 import { notificationService } from "../notification/notification.services";
 
 const hideStreamingUrls = <
-  T extends { mediaAvailabilities: Array<{ streamingUrl: string }> },
+  T extends {
+    mediaAvailabilities: Array<{ streamingUrl: string }>;
+    seasons: Array<{
+      episodes: Array<{ videoUrl: string | null }>;
+    }>;
+  },
 >(
   media: T,
   canStream: boolean,
@@ -23,6 +28,12 @@ const hideStreamingUrls = <
     ({ streamingUrl, ...availability }) =>
       canStream ? { ...availability, streamingUrl } : availability,
   ),
+  seasons: media.seasons.map((season) => ({
+    ...season,
+    episodes: season.episodes.map(({ videoUrl, ...episode }) =>
+      canStream ? { ...episode, videoUrl } : episode,
+    ),
+  })),
 });
 
 const createMedia = async (payload: TCreateMediaInput) => {
