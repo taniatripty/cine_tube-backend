@@ -9,7 +9,11 @@ import { mediaIncludeConfig } from "./media.constrat";
 import type { TMediaQuery } from "../../interface/query.interface";
 import { buildMediaQuery } from "../../utils/queryBuilder";
 import { MediaAccessService } from "../mediaAccess/mediaAccess.services";
-import { MediaStatus, NotificationType } from "../../../generated/prisma/enums";
+import {
+  MediaStatus,
+  NotificationType,
+  UserRole,
+} from "../../../generated/prisma/enums";
 import { notificationService } from "../notification/notification.services";
 
 const hideStreamingUrls = <
@@ -138,7 +142,11 @@ const createMedia = async (payload: TCreateMediaInput) => {
   });
 };
 
-const getAllMedia = async (query: TMediaQuery, userId?: string) => {
+const getAllMedia = async (
+  query: TMediaQuery,
+  userId?: string,
+  role?: UserRole,
+) => {
   const queryOptions = buildMediaQuery(query);
   const [result, total] = await Promise.all([
     prisma.media.findMany({
@@ -150,13 +158,17 @@ const getAllMedia = async (query: TMediaQuery, userId?: string) => {
   const premiumMediaIds = result
     .filter(({ isPremium }) => isPremium)
     .map(({ id }) => id);
-  const accessibleMediaIds = userId
-    ? new Set(
-        await MediaAccessService.getAccessibleMediaIds(
-          userId,
-          premiumMediaIds,
-        ),
-      )
+  const accessibleMediaIds =
+    role === UserRole.ADMIN
+      ? new Set(premiumMediaIds)
+      : userId
+        ? new Set(
+            await MediaAccessService.getAccessibleMediaIds(
+              userId,
+              premiumMediaIds,
+              role,
+            ),
+          )
     : new Set<string>();
 
   return {
@@ -175,7 +187,11 @@ const getAllMedia = async (query: TMediaQuery, userId?: string) => {
   };
 };
 
-const getMediaById = async (id: string, userId?: string) => {
+const getMediaById = async (
+  id: string,
+  userId?: string,
+  role?: UserRole,
+) => {
   const result = await prisma.media.findFirst({
     where: {
       id,
@@ -246,10 +262,15 @@ const getMediaById = async (id: string, userId?: string) => {
   }
 
   const canStream =
+    role === UserRole.ADMIN ||
     !result.isPremium ||
     (userId
       ? (
-          await MediaAccessService.getAccessibleMediaIds(userId, [result.id])
+          await MediaAccessService.getAccessibleMediaIds(
+            userId,
+            [result.id],
+            role,
+          )
         ).length > 0
       : false);
 

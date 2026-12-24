@@ -5,6 +5,7 @@ import { IRequest } from "../../interface/requestUser.interface";
 import {
   AccessType,
   SubscriptionStatus,
+  UserRole,
 } from "../../../generated/prisma/enums";
 
 const getActiveSubscription = async (userId: string, now: Date) => {
@@ -59,7 +60,11 @@ const getMyAccess = async (user: IRequest) => {
   });
 };
 
-const hasMediaAccess = async (userId: string, mediaId: string) => {
+const hasMediaAccess = async (
+  userId: string,
+  mediaId: string,
+  role?: UserRole,
+) => {
   const media = await prisma.media.findFirst({
     where: { id: mediaId, isDeleted: false },
     select: { id: true },
@@ -67,6 +72,14 @@ const hasMediaAccess = async (userId: string, mediaId: string) => {
 
   if (!media) {
     throw new AppError(status.NOT_FOUND, "Media not found.");
+  }
+
+  if (role === UserRole.ADMIN) {
+    return {
+      allowed: true,
+      accessType: null,
+      expiresAt: null,
+    };
   }
 
   const ownedAccess = await prisma.mediaAccess.findFirst({
@@ -98,9 +111,17 @@ const hasMediaAccess = async (userId: string, mediaId: string) => {
   };
 };
 
-const getAccessibleMediaIds = async (userId: string, mediaIds: string[]) => {
+const getAccessibleMediaIds = async (
+  userId: string,
+  mediaIds: string[],
+  role?: UserRole,
+) => {
   if (mediaIds.length === 0) {
     return [];
+  }
+
+  if (role === UserRole.ADMIN) {
+    return mediaIds;
   }
 
   if (await getActiveSubscription(userId, new Date())) {
@@ -119,7 +140,7 @@ const getAccessibleMediaIds = async (userId: string, mediaIds: string[]) => {
 };
 
 const checkMyMediaAccess = async (user: IRequest, mediaId: string) => {
-  return hasMediaAccess(user.userId, mediaId);
+  return hasMediaAccess(user.userId, mediaId, user.role);
 };
 
 const revokeAccess = async (accessId: string) => {
